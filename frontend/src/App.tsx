@@ -742,6 +742,7 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
+  const conversationScrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const pendingPreview = useMemo(() => getPendingPreview(messages), [messages])
@@ -752,7 +753,13 @@ function App() {
   }, [session])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const container = conversationScrollRef.current
+    if (!container) return
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
+    } else {
+      container.scrollTop = container.scrollHeight
+    }
   }, [messages, sending])
 
   async function refreshCart(token = session?.token) {
@@ -919,7 +926,7 @@ function App() {
           </button>
         </header>
 
-        <div className="conversation-scroll">
+        <div ref={conversationScrollRef} className="conversation-scroll">
           {loadingHistory ? (
             <div className="history-skeleton" aria-label="Loading conversation">
               <div className="skeleton skeleton-message user-skeleton" />

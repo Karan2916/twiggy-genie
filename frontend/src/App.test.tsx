@@ -118,6 +118,18 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('Twiggy Genie frontend', () => {
+  it('renders an independently scrollable conversation area', async () => {
+    startWithSession()
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollTo')
+    render(<App />)
+
+    const conversation = document.querySelector('.conversation-scroll')
+    expect(conversation).not.toBeNull()
+    expect(conversation).toHaveClass('conversation-scroll')
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalled())
+    scrollSpy.mockRestore()
+  })
+
   it('creates an evaluation session and stores it without displaying the bearer token', async () => {
     const user = userEvent.setup()
     mockedCreateSession.mockResolvedValue('fresh-secret-token')
