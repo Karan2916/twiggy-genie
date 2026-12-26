@@ -22,6 +22,7 @@ from twiggy.schemas.commerce import (
     OrderPreviewResponse,
     OrderResponse,
     PlaceOrderRequest,
+    TrackLookupResponse,
 )
 from twiggy.services.delivery_eta import dish_eta, resolve_destination
 from twiggy.services.errors import CommerceError
@@ -345,6 +346,39 @@ def get_order(session: Session, user: User, order_id: uuid.UUID) -> OrderRespons
     if order is None:
         raise CommerceError(404, "Order not found.")
     return _order_response(session, order)
+
+
+def track_orders(
+    session: Session,
+    user: User,
+    *,
+    order_id: uuid.UUID | None = None,
+    latest: bool = False,
+) -> OrderResponse | TrackLookupResponse:
+    if order_id is not None:
+        return get_order(session, user, order_id)
+
+    orders = list(
+        session.scalars(
+            select(Order)
+            .where(Order.user_id == user.id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+        )
+    )
+    if not orders:
+        return TrackLookupResponse(
+            kind="no_orders",
+            message="You don't have any orders yet.",
+        )
+    if latest or len(orders) == 1:
+        return _order_response(session, orders[0])
+
+    recent = [_order_response(session, order) for order in orders[:5]]
+    return TrackLookupResponse(
+        kind="ambiguous",
+        message="Which recent order would you like to track?",
+        orders=recent,
+    )
 
 
 def transition_order_status(

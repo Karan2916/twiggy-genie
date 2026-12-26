@@ -265,6 +265,10 @@ describe('Twiggy Genie frontend', () => {
     const orderCard = screen.getByRole('region', { name: 'Order status' })
     expect(within(orderCard).getByText('Green Leaf Kitchen')).toBeInTheDocument()
     expect(within(orderCard).getByText('PLACED')).toBeInTheDocument()
+    expect(within(orderCard).getByText('Order #order-12')).toBeInTheDocument()
+    expect(within(orderCard).getByRole('button', {
+      name: 'Copy full order ID order-12345678',
+    })).toBeInTheDocument()
   })
 
   it('does not send confirmation for an expired preview and offers a fresh preview instead', async () => {

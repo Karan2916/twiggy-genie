@@ -21,6 +21,7 @@ from twiggy.schemas.commerce import (
     OrderResponse,
     PlaceOrderRequest,
     RestaurantResponse,
+    TrackLookupResponse,
 )
 from twiggy.services import carts, catalog, orders
 from twiggy.services.errors import CommerceError
@@ -238,14 +239,21 @@ def create_mcp_server(
     @server.tool(
         description=(
             "Track an order owned by the authenticated user. Orders belonging to "
-            "other users are not disclosed."
+            "other users are not disclosed. Omit order_id to resolve the user's "
+            "latest order or ask for a selection when the request is ambiguous."
         )
     )
-    async def track_order(order_id: uuid.UUID) -> OrderResponse:
+    async def track_order(
+        order_id: uuid.UUID | None = None,
+        latest: bool = False,
+    ) -> OrderResponse | TrackLookupResponse:
         """Return the authenticated user's order details and current status."""
         return await _run(
-            lambda session, user, _profile: orders.get_order(
-                session, user, order_id
+            lambda session, user, _profile: orders.track_orders(
+                session,
+                user,
+                order_id=order_id,
+                latest=latest,
             ),
             session_factory,
         )

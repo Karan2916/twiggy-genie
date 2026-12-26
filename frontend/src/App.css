@@ -248,8 +248,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .confirm-button { width: 100%; padding: 11px; }
 .confirm-footnote { margin: 8px 0 0; color: #a1aaa3; text-align: center; font-size: 8px; line-height: 1.4; }
 .order-card-heading .icon-button { margin-left: auto; }
-.order-reference { margin: 15px 0 13px; color: #8a968d; font-size: 9px; }
-.order-reference span { color: #50665a; font-weight: 700; }
+.order-reference { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 15px 0 13px; color: #50665a; font-size: 9px; font-weight: 700; }
+.order-copy-button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; color: #47765a; font-size: 9px; font-weight: 700; border: 1px solid #dfe8de; border-radius: 7px; background: #f8faf6; }
 .order-item-summary { display: grid; gap: 4px; margin-bottom: 13px; color: #52695a; font-size: 10px; }
 .order-item-summary span { color: #89968d; font-size: 9px; line-height: 1.5; }
 .status-steps { display: grid; gap: 8px; }

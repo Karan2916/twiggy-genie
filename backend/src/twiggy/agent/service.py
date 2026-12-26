@@ -65,6 +65,9 @@ placed unless place_order returned success. The server requires a separate,
 explicit user confirmation turn and may require an extra large-order approval.
 For tracking, report only fields returned by track_order (order ID, status,
 total, ETA, and restaurant). Never infer a status or ETA from another source.
+For "latest" or "most recent" order requests, call track_order with latest=true
+and no order_id. For an explicit full UUID, pass that order_id. Never shorten,
+guess, or construct an order UUID; ask the user for the full ID if it is not provided.
 """
 
 
@@ -517,6 +520,23 @@ async def chat_turn(
                         payload = {"error": "The requested tool call was rejected."}
 
                     if status != "invalid_arguments":
+                        if call.name == "track_order":
+                            normalized_request = _normalized_message(request.message)
+                            full_uuid = re.search(
+                                r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
+                                r"[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+                                request.message,
+                                re.IGNORECASE,
+                            )
+                            if full_uuid:
+                                arguments["order_id"] = full_uuid.group(0)
+                                arguments.pop("latest", None)
+                            elif any(
+                                phrase in normalized_request
+                                for phrase in ("latest order", "most recent order")
+                            ):
+                                arguments.pop("order_id", None)
+                                arguments["latest"] = True
                         if call.name == "place_order" and authorized_confirmation_id is not None:
                             # The authenticated agent layer—not model-generated text—
                             # supplies the preview ID authorized for this turn.

@@ -5,6 +5,7 @@ import {
   Check,
   CircleHelp,
   Clock3,
+  Copy,
   Leaf,
   LogOut,
   MessageSquarePlus,
@@ -631,6 +632,16 @@ function PreviewCard({
 function OrderCard({ order, onTrack, onCancel }: { order: OrderData; onTrack: () => void; onCancel: () => void }) {
   const statuses = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
   const progress = statuses.indexOf(order.status)
+  const [copied, setCopied] = useState(false)
+  async function copyOrderId() {
+    try {
+      await navigator.clipboard.writeText(order.id)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      setCopied(false)
+    }
+  }
   return (
     <section className="order-card" aria-label="Order status">
       <div className="order-card-heading">
@@ -643,7 +654,19 @@ function OrderCard({ order, onTrack, onCancel }: { order: OrderData; onTrack: ()
           <ArrowDown size={16} />
         </button>
       </div>
-      <div className="order-reference">Order <span>#{order.id.slice(0, 8)}</span></div>
+      <div className="order-reference">
+        <span>Order #{order.id.slice(0, 8)}</span>
+        <button
+          type="button"
+          className="order-copy-button"
+          onClick={() => void copyOrderId()}
+          aria-label={`Copy full order ID ${order.id}`}
+          title={order.id}
+        >
+          <Copy size={13} />
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
       <div className="order-item-summary">
         <strong>{order.items[0]?.restaurant_name ?? order.city}</strong>
         <span>{order.items.map((item) => `${item.quantity} × ${item.dish_name}`).join(' · ')}</span>

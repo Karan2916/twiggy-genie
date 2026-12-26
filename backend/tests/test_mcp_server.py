@@ -252,6 +252,57 @@ def test_mcp_track_unknown_order_is_rejected(commerce_client) -> None:
     assert unknown.is_error is True
 
 
+def test_mcp_track_latest_no_orders_and_multiple_orders(commerce_client) -> None:
+    token = _token(commerce_client)
+
+    no_orders = _mcp_call(commerce_client.app, token, "track_order", {"latest": True})
+    assert no_orders.is_error is not True
+    assert _structured(no_orders)["kind"] == "no_orders"
+
+    _mcp_call(
+        commerce_client.app,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    preview = _mcp_call(commerce_client.app, token, "preview_order")
+    placed = _mcp_call(
+        commerce_client.app,
+        token,
+        "place_order",
+        {"confirmation_id": _structured(preview)["confirmation_id"]},
+    )
+    first_id = _structured(placed)["id"]
+
+    latest = _mcp_call(commerce_client.app, token, "track_order", {"latest": True})
+    assert _structured(latest)["id"] == first_id
+
+    _mcp_call(
+        commerce_client.app,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    second_preview = _mcp_call(commerce_client.app, token, "preview_order")
+    _mcp_call(
+        commerce_client.app,
+        token,
+        "place_order",
+        {"confirmation_id": _structured(second_preview)["confirmation_id"]},
+    )
+    ambiguous = _mcp_call(commerce_client.app, token, "track_order", {})
+    assert _structured(ambiguous)["kind"] == "ambiguous"
+    assert len(_structured(ambiguous)["orders"]) == 2
+
+    invalid = _mcp_call(
+        commerce_client.app,
+        token,
+        "track_order",
+        {"order_id": "not-a-uuid"},
+    )
+    assert invalid.is_error is True
+
+
 def test_mcp_rejects_expired_order_confirmation(commerce_client) -> None:
     token = _token(commerce_client)
     added = _mcp_call(

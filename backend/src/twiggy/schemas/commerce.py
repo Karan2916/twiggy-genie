@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from twiggy.models.commerce import OrderStatus
@@ -94,4 +95,10 @@ class OrderResponse(BaseModel):
     eta_minutes: int
     items: list[CartItemResponse]
     created_at: datetime
+
+
+class TrackLookupResponse(BaseModel):
+    kind: Literal["no_orders", "ambiguous"]
+    message: str
+    orders: list[OrderResponse] = []
 

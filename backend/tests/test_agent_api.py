@@ -112,6 +112,43 @@ def test_successful_track_response_is_not_rewritten_as_failed_placement(
     assert "couldn't verify" not in answer
 
 
+def test_new_conversation_tracks_latest_order_without_order_id(commerce_client) -> None:
+    token = _token(commerce_client)
+    headers = {"Authorization": f"Bearer {token}"}
+    commerce_client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+    preview = commerce_client.post("/api/orders/preview", headers=headers)
+    placed = commerce_client.post(
+        "/api/orders",
+        headers=headers,
+        json={"confirmation_id": preview.json()["confirmation_id"]},
+    )
+    order = placed.json()
+
+    provider = ScriptedProvider(
+        [
+            _tool_call("track_order", {}),
+            LLMResponse(
+                f"Your latest order {order['id']} is {order['status']}.",
+                [],
+            ),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+
+    response = _chat(
+        commerce_client,
+        token,
+        "Can you track my latest order?",
+    )
+
+    assert response.status_code == 200
+    assert order["id"] in response.json()["response"]
+
+
 def _token(
     client,
     *,
