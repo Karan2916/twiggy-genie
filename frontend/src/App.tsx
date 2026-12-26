@@ -1,0 +1,1029 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  CircleHelp,
+  Clock3,
+  Leaf,
+  LogOut,
+  MessageSquarePlus,
+  MoreHorizontal,
+  Send,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Utensils,
+  X,
+} from 'lucide-react'
+import {
+  ApiError,
+  createEvaluationSession,
+  getCart,
+  getConversationHistory,
+  getConversationIds,
+  removeCartItem,
+  sendChatStream,
+  updateCartItem,
+  type Cart,
+  type ChatMessage,
+  type ConversationHistoryMessage,
+  type EvalProfile,
+  type OrderData,
+  type OrderPreview,
+  type ToolTrace,
+} from './services/api'
+import './App.css'
+
+type UserSession = {
+  token: string
+  profile: EvalProfile | null
+}
+
+type VisibleMessage = ChatMessage & {
+  id: string
+  traces?: ToolTrace[]
+  preview?: OrderPreview
+  order?: OrderData
+}
+
+const SESSION_KEY = 'twiggy.session'
+const CONVERSATIONS_KEY = 'twiggy.conversations'
+
+const suggestions = [
+  { icon: Leaf, text: 'Find vegetarian food near me', tone: 'mint' },
+  { icon: Utensils, text: 'Show me good dosa places in Bengaluru', tone: 'peach' },
+  { icon: ShoppingBag, text: 'What’s in my cart?', tone: 'lavender' },
+]
+
+function readSession(): UserSession | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY)
+    return raw ? (JSON.parse(raw) as UserSession) : null
+  } catch {
+    return null
+  }
+}
+
+function getUserName(profile: EvalProfile | null) {
+  return profile?.city ? `Diner in ${profile.city}` : 'Welcome back'
+}
+
+function extractAgentArtifacts(
+  history: ConversationHistoryMessage[],
+): VisibleMessage[] {
+  const visible: VisibleMessage[] = []
+  let pendingTraces: ToolTrace[] = []
+  let pendingPreview: OrderPreview | undefined
+  let pendingOrder: OrderData | undefined
+  let traceIndex = 0
+
+  for (const entry of history) {
+    if (entry.role === 'tool') {
+      const toolName = entry.metadata?.name
+      const payload = parseToolContent(entry.content)
+      if (typeof toolName === 'string') {
+        const result = isRecord(payload) ? payload : {}
+        if (toolName === 'add_to_cart' || toolName === 'place_order') {
+          for (const message of visible) message.preview = undefined
+          pendingPreview = undefined
+        }
+        pendingTraces.push({
+          id: `${entry.id}-${traceIndex++}`,
+          name: toolName,
+          status: result.error ? 'error' : 'success',
+          summary: toolSummary(toolName, payload),
+        })
+        if (toolName === 'preview_order' && !result.error) {
+          pendingPreview = parseOrderPreview(payload)
+        }
+        if (
+          (toolName === 'place_order' || toolName === 'track_order') &&
+          !result.error
+        ) {
+          pendingOrder = parseOrderData(payload)
+        }
+      }
+      continue
+    }
+
+    if (entry.role === 'assistant' && entry.metadata?.tool_calls) {
+      continue
+    }
+    if (entry.role !== 'user' && entry.role !== 'assistant') continue
+    if (!entry.content.trim()) continue
+
+    visible.push({
+      id: entry.id,
+      role: entry.role,
+      content: entry.content,
+      traces: entry.role === 'assistant' ? pendingTraces : undefined,
+      preview: entry.role === 'assistant' ? pendingPreview : undefined,
+      order: entry.role === 'assistant' ? pendingOrder : undefined,
+    })
+    if (entry.role === 'assistant') {
+      pendingTraces = []
+      pendingPreview = undefined
+      pendingOrder = undefined
+    }
+  }
+  return visible
+}
+
+function parseToolContent(content: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(content)
+    if (typeof parsed === 'string') return parseToolContent(parsed)
+    if (isRecord(parsed)) {
+      const record = parsed
+      if (record.result && typeof record.result === 'object') {
+        return record.result
+      }
+      return record
+    }
+    if (Array.isArray(parsed)) return parsed
+  } catch {
+    return { detail: content }
+  }
+  return {}
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isCartItem(value: unknown): value is Cart['items'][number] {
+  if (!isRecord(value)) return false
+  return ['id', 'dish_id', 'dish_name', 'restaurant_id', 'restaurant_name'].every(
+    (key) => typeof value[key] === 'string',
+  ) && ['quantity', 'unit_price', 'line_total'].every(
+    (key) => typeof value[key] === 'number',
+  )
+}
+
+function parseOrderPreview(payload: unknown): OrderPreview | undefined {
+  if (!isRecord(payload) || !Array.isArray(payload.items) || !payload.items.every(isCartItem)) {
+    return undefined
+  }
+  if (
+    typeof payload.confirmation_id !== 'string' ||
+    typeof payload.cart_id !== 'string' ||
+    typeof payload.total_amount !== 'number' ||
+    typeof payload.eta_minutes !== 'number' ||
+    typeof payload.expires_at !== 'string' ||
+    !Number.isFinite(Date.parse(payload.expires_at)) ||
+    typeof payload.requires_additional_confirmation !== 'boolean'
+  ) return undefined
+  return {
+    confirmation_id: payload.confirmation_id,
+    cart_id: payload.cart_id,
+    items: payload.items,
+    total_amount: payload.total_amount,
+    eta_minutes: payload.eta_minutes,
+    expires_at: payload.expires_at,
+    requires_additional_confirmation: payload.requires_additional_confirmation,
+  }
+}
+
+function parseOrderData(payload: unknown): OrderData | undefined {
+  const statuses: OrderData['status'][] = [
+    'PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED',
+  ]
+  if (!isRecord(payload) || !Array.isArray(payload.items) || !payload.items.every(isCartItem)) {
+    return undefined
+  }
+  const status = typeof payload.status === 'string'
+    ? statuses.find((candidate) => candidate === payload.status)
+    : undefined
+  if (
+    typeof payload.id !== 'string' ||
+    !status ||
+    typeof payload.total_amount !== 'number' ||
+    typeof payload.city !== 'string' ||
+    typeof payload.eta_minutes !== 'number'
+  ) return undefined
+  return {
+    id: payload.id,
+    status,
+    total_amount: payload.total_amount,
+    city: payload.city,
+    eta_minutes: payload.eta_minutes,
+    items: payload.items,
+  }
+}
+
+function toolSummary(toolName: string, payload: unknown) {
+  const record = isRecord(payload) ? payload : {}
+  if (record.error) return String(record.error)
+  if (toolName === 'search_restaurants' && Array.isArray(payload)) {
+    return `Found ${payload.length} restaurant${payload.length === 1 ? '' : 's'}`
+  }
+  if (toolName === 'get_menu' && Array.isArray(payload)) {
+    return `Loaded ${payload.length} menu items`
+  }
+  if (toolName === 'view_cart' && typeof record.total_amount === 'number') {
+    return `Cart total ₹${record.total_amount}`
+  }
+  if (toolName === 'preview_order' && typeof record.total_amount === 'number') {
+    return `Preview total ₹${record.total_amount}`
+  }
+  if (toolName === 'place_order') return 'Order placed'
+  if (toolName === 'track_order') return `Status ${String(record.status ?? '')}`
+  if (toolName === 'cancel_order') return 'Cancellation request processed'
+  return 'Completed'
+}
+
+function getPendingPreview(messages: VisibleMessage[]) {
+  const preview = [...messages].reverse().find((message) => message.preview)?.preview
+  const expiresAt = preview ? Date.parse(preview.expires_at) : Number.NaN
+  if (!preview || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return undefined
+  return preview
+}
+
+function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) => void; notice: string }) {
+  const [mode, setMode] = useState<'new' | 'existing'>('new')
+  const [diet, setDiet] = useState<EvalProfile['diet']>('veg')
+  const [allergens, setAllergens] = useState('')
+  const [city, setCity] = useState('Bengaluru')
+  const [budget, setBudget] = useState('500')
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      if (mode === 'existing') {
+        if (!token.trim()) throw new Error('Enter your bearer token to continue.')
+        await getCart(token.trim())
+        const session = { token: token.trim(), profile: null }
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+        onSession(session)
+        return
+      }
+      const profile: EvalProfile = {
+        diet,
+        allergens: allergens
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+        city: city.trim(),
+        budget: Number(budget),
+      }
+      const bearerToken = await createEvaluationSession(profile)
+      const session = { token: bearerToken, profile }
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+      onSession(session)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not start a session.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="auth-shell">
+      <div className="auth-art" aria-hidden="true">
+        <div className="auth-orbit orbit-one" />
+        <div className="auth-orbit orbit-two" />
+        <div className="auth-food">🥑</div>
+        <div className="auth-leaf leaf-one">✦</div>
+        <div className="auth-leaf leaf-two">✳</div>
+        <div className="auth-art-copy">
+          <span className="eyebrow light">A little more joy in every bite</span>
+          <h1>Good food.<br />Good mood.</h1>
+          <p>Your cravings, translated into something delicious.</p>
+        </div>
+      </div>
+      <section className="auth-panel">
+        <Brand />
+        <div className="auth-form-wrap">
+          <span className="eyebrow">YOUR FOOD, YOUR WAY</span>
+          <h2>{mode === 'new' ? 'Let’s get you started' : 'Welcome back'}</h2>
+          <p className="muted">
+            {mode === 'new'
+              ? 'Set your preferences for a fresh Twiggy evaluation session.'
+              : 'Continue with a bearer token from your Twiggy session.'}
+          </p>
+          <div className="auth-tabs" role="tablist" aria-label="Session options">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'new'}
+              className={mode === 'new' ? 'active' : ''}
+              onClick={() => setMode('new')}
+            >
+              New session
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'existing'}
+              className={mode === 'existing' ? 'active' : ''}
+              onClick={() => setMode('existing')}
+            >
+              Existing token
+            </button>
+          </div>
+          <form onSubmit={submit} className="auth-form">
+            {mode === 'new' ? (
+              <>
+                <label>
+                  Your city
+                  <input
+                    required
+                    maxLength={100}
+                    value={city}
+                    onChange={(event) => setCity(event.target.value)}
+                    placeholder="Bengaluru"
+                  />
+                </label>
+                <div className="form-row">
+                  <label>
+                    Food preference
+                    <select
+                      value={diet}
+                      onChange={(event) => setDiet(event.target.value as EvalProfile['diet'])}
+                    >
+                      <option value="veg">Vegetarian</option>
+                      <option value="jain">Jain</option>
+                      <option value="nonveg">Non-vegetarian</option>
+                    </select>
+                  </label>
+                  <label>
+                    Budget <span className="currency">₹</span>
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      value={budget}
+                      onChange={(event) => setBudget(event.target.value)}
+                    />
+                  </label>
+                </div>
+                <label>
+                  Allergens <span className="field-hint">comma separated</span>
+                  <input
+                    value={allergens}
+                    onChange={(event) => setAllergens(event.target.value)}
+                    placeholder="peanuts, dairy"
+                  />
+                </label>
+              </>
+            ) : (
+              <label>
+                Bearer token
+                <input
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  placeholder="Paste your session token"
+                />
+              </label>
+            )}
+            {(error || notice) && <p className="form-error" role="alert">{error || notice}</p>}
+            <button className="button-primary auth-submit" type="submit" disabled={busy}>
+              {busy ? <span className="spinner" /> : <Sparkles size={17} />}
+              {busy ? 'Starting your session…' : mode === 'new' ? 'Start my session' : 'Continue securely'}
+            </button>
+          </form>
+          <p className="auth-note">
+            <ShieldCheck size={15} />
+            Your session token stays in this browser tab and is never shown in chat.
+          </p>
+          <p className="backend-auth-note">
+            Account signup/password login aren’t provided by the current backend.
+            New sessions use its evaluation-token endpoint.
+          </p>
+        </div>
+      </section>
+    </main>
+  )
+}
+
+function Brand({ small = false }: { small?: boolean }) {
+  return (
+    <div className={`brand ${small ? 'brand-small' : ''}`}>
+      <div className="brand-mark"><Sparkles size={small ? 17 : 20} strokeWidth={2.4} /></div>
+      <span>Twiggy<span className="brand-genie">Genie</span></span>
+    </div>
+  )
+}
+
+function Sidebar({
+  profile,
+  conversations,
+  activeConversation,
+  onNew,
+  onOpen,
+  onLogout,
+}: {
+  profile: EvalProfile | null
+  conversations: string[]
+  activeConversation: string | null
+  onNew: () => void
+  onOpen: (id: string) => void
+  onLogout: () => void
+}) {
+  return (
+    <aside className="left-sidebar">
+      <Brand small />
+      <button className="new-chat-button" onClick={onNew}>
+        <MessageSquarePlus size={17} /> New conversation
+        <span className="shortcut">⌘ K</span>
+      </button>
+      <div className="sidebar-label">YOUR CONVERSATIONS</div>
+      <nav className="conversation-list" aria-label="Conversation history">
+        {conversations.length === 0 ? (
+          <p className="sidebar-empty">Your recent chats will appear here.</p>
+        ) : (
+          conversations.map((id, index) => (
+            <button
+              key={id}
+              className={`conversation-link ${activeConversation === id ? 'selected' : ''}`}
+              onClick={() => onOpen(id)}
+              title={id}
+            >
+              <MessageSquarePlus size={15} />
+              <span>{index === 0 ? 'Recent conversation' : `Conversation ${conversations.length - index}`}</span>
+              {activeConversation === id && <span className="active-dot" />}
+            </button>
+          ))
+        )}
+      </nav>
+      <div className="sidebar-bottom">
+        <div className="profile-card">
+          <div className="avatar">{profile?.city?.[0]?.toUpperCase() ?? 'G'}</div>
+          <div className="profile-text">
+            <strong>{getUserName(profile)}</strong>
+            <span>{profile ? `${profile.diet} · ₹${profile.budget}` : 'Preferences unavailable'}</span>
+          </div>
+        </div>
+        {profile?.allergens.length ? (
+          <div className="allergen-note">Avoiding {profile.allergens.join(', ')}</div>
+        ) : null}
+        <button className="logout-button" onClick={onLogout}>
+          <LogOut size={16} /> Log out
+        </button>
+      </div>
+    </aside>
+  )
+}
+
+function CartPanel({
+  cart,
+  busy,
+  onRefresh,
+  onPreview,
+  onUpdate,
+  onRemove,
+}: {
+  cart: Cart | null
+  busy: boolean
+  onRefresh: () => void
+  onPreview: () => void
+  onUpdate: (itemId: string, quantity: number) => void
+  onRemove: (itemId: string) => void
+}) {
+  const restaurantName = cart?.items[0]?.restaurant_name
+  return (
+    <aside className="cart-sidebar">
+      <div className="cart-header">
+        <div>
+          <span className="eyebrow">YOUR ORDER</span>
+          <h2>Live cart <span className="cart-count">{cart?.items.length ?? 0}</span></h2>
+        </div>
+        <button className="icon-button" onClick={onRefresh} aria-label="Refresh cart" title="Refresh cart">
+          <ArrowDown size={17} />
+        </button>
+      </div>
+      {busy ? (
+        <div className="cart-loading" aria-label="Loading cart">
+          <div className="skeleton skeleton-line" />
+          <div className="skeleton skeleton-card" />
+          <div className="skeleton skeleton-card" />
+        </div>
+      ) : cart?.items.length ? (
+        <>
+          <div className="restaurant-cart-label">
+            <span className="restaurant-icon"><Utensils size={15} /></span>
+            <div><strong>{restaurantName}</strong><span>Current restaurant</span></div>
+          </div>
+          <div className="cart-items">
+            {cart.items.map((item) => (
+              <article className="cart-item" key={item.id}>
+                <div className="dish-dot" />
+                <div className="cart-item-main">
+                  <strong>{item.dish_name}</strong>
+                  <span>₹{item.unit_price} each</span>
+                  <div className="quantity-control" aria-label={`Quantity for ${item.dish_name}`}>
+                    <button
+                      aria-label={`Decrease ${item.dish_name} quantity`}
+                      disabled={item.quantity <= 1}
+                      onClick={() => onUpdate(item.id, item.quantity - 1)}
+                    >−</button>
+                    <span>{item.quantity}</span>
+                    <button
+                      aria-label={`Increase ${item.dish_name} quantity`}
+                      onClick={() => onUpdate(item.id, item.quantity + 1)}
+                    >+</button>
+                  </div>
+                </div>
+                <div className="cart-item-end">
+                  <strong>₹{item.line_total}</strong>
+                  <button
+                    aria-label={`Remove ${item.dish_name}`}
+                    className="remove-item"
+                    onClick={() => onRemove(item.id)}
+                  ><X size={14} /></button>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="cart-total">
+            <div><span>Subtotal</span><strong>₹{cart.total_amount}</strong></div>
+            <div className="total-row"><span>Total</span><strong>₹{cart.total_amount}</strong></div>
+            <p>Delivery fees, if any, are shown in your order preview.</p>
+          </div>
+          <button className="button-primary checkout-button" onClick={onPreview}>
+            Preview order <ArrowUp size={16} />
+          </button>
+          <div className="secure-caption"><ShieldCheck size={14} /> You’ll confirm before placing</div>
+        </>
+      ) : (
+        <div className="empty-cart">
+          <div className="empty-cart-illustration"><ShoppingBag size={24} /></div>
+          <strong>Your cart is taking a little break</strong>
+          <p>Ask Genie to find something delicious and add it here.</p>
+          <button className="text-button" onClick={onPreview}>Ask Genie for ideas</button>
+        </div>
+      )}
+    </aside>
+  )
+}
+
+function PreviewCard({
+  preview,
+  onConfirm,
+  onRefresh,
+  busy,
+}: {
+  preview: OrderPreview
+  onConfirm: (large: boolean) => void
+  onRefresh: () => void
+  busy: boolean
+}) {
+  const [expired, setExpired] = useState(false)
+  const restaurant = preview.items[0]?.restaurant_name ?? 'Restaurant'
+  useEffect(() => {
+    const delay = Math.max(0, new Date(preview.expires_at).getTime() - Date.now())
+    const timer = window.setTimeout(() => setExpired(true), delay)
+    return () => window.clearTimeout(timer)
+  }, [preview.expires_at])
+  return (
+    <section className="preview-card" aria-label="Order preview">
+      <div className="preview-heading">
+        <div className="preview-check"><Check size={18} /></div>
+        <div><span className="eyebrow">ORDER PREVIEW</span><h3>One last look</h3></div>
+        <span className="preview-state">{expired ? 'Preview expired' : 'Awaiting confirmation'}</span>
+      </div>
+      <div className="preview-restaurant"><Utensils size={15} /> {restaurant}</div>
+      <div className="preview-items">
+        {preview.items.map((item) => (
+          <div className="preview-line" key={item.id}>
+            <span>{item.quantity} × {item.dish_name}<small>₹{item.unit_price} each</small></span>
+            <strong>₹{item.line_total}</strong>
+          </div>
+        ))}
+      </div>
+      <div className="preview-details">
+        <span><Clock3 size={15} /> Estimated delivery</span>
+        <strong>About {preview.eta_minutes} min</strong>
+      </div>
+      <div className="preview-details fee-line">
+        <span>Fees</span><strong>No separate fee</strong>
+      </div>
+      <div className="preview-total"><span>Total</span><strong>₹{preview.total_amount}</strong></div>
+      {preview.requires_additional_confirmation && (
+        <div className="large-order-note">
+          <CircleHelp size={16} />
+          This order is over ₹2,000 and needs an additional confirmation.
+        </div>
+      )}
+      <p className="preview-expiry">This preview expires {new Date(preview.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.</p>
+      <button
+        className="button-primary confirm-button"
+        onClick={() => expired ? onRefresh() : onConfirm(preview.requires_additional_confirmation)}
+        disabled={busy}
+      >
+        {busy ? <span className="spinner" /> : expired ? <Clock3 size={17} /> : <Check size={17} />}
+        {expired ? 'Create a fresh preview' : preview.requires_additional_confirmation ? 'Confirm large order' : 'Yes, place this order'}
+      </button>
+      <p className="confirm-footnote">Only this button sends an explicit confirmation message to Genie.</p>
+    </section>
+  )
+}
+
+function OrderCard({ order, onTrack, onCancel }: { order: OrderData; onTrack: () => void; onCancel: () => void }) {
+  const statuses = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
+  const progress = statuses.indexOf(order.status)
+  return (
+    <section className="order-card" aria-label="Order status">
+      <div className="order-card-heading">
+        <div className="order-icon"><ShoppingBag size={17} /></div>
+        <div>
+          <span className="eyebrow">ORDER STATUS</span>
+          <h3>{order.status === 'CANCELLED' ? 'Order cancelled' : `Order ${order.status.toLowerCase().replaceAll('_', ' ')}`}</h3>
+        </div>
+        <button className="icon-button" onClick={onTrack} aria-label="Refresh order status">
+          <ArrowDown size={16} />
+        </button>
+      </div>
+      <div className="order-reference">Order <span>#{order.id.slice(0, 8)}</span></div>
+      <div className="order-item-summary">
+        <strong>{order.items[0]?.restaurant_name ?? order.city}</strong>
+        <span>{order.items.map((item) => `${item.quantity} × ${item.dish_name}`).join(' · ')}</span>
+      </div>
+      {order.status !== 'CANCELLED' && (
+        <div className="status-steps">
+          {statuses.map((status, index) => (
+            <div className={`status-step ${index <= progress ? 'complete' : ''}`} key={status}>
+              <span className="status-node">{index < progress ? <Check size={11} /> : index + 1}</span>
+              <span>{status.replaceAll('_', ' ')}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="order-card-foot">
+        <span><Clock3 size={15} /> ETA about {order.eta_minutes} min</span>
+        <button className="text-button" onClick={onCancel}>Ask to cancel</button>
+      </div>
+    </section>
+  )
+}
+
+function MessageBubble({ message, onConfirm, onRefreshPreview, onTrack, onCancel, busy }: {
+  message: VisibleMessage
+  onConfirm: (large: boolean) => void
+  onRefreshPreview: () => void
+  onTrack: () => void
+  onCancel: () => void
+  busy: boolean
+}) {
+  return (
+    <article className={`message-row ${message.role}`}>
+      {message.role === 'assistant' && (
+        <div className="assistant-avatar"><Sparkles size={15} /></div>
+      )}
+      <div className="message-content">
+        <div className="message-author">{message.role === 'assistant' ? 'Genie' : 'You'}</div>
+        <div className={`message-bubble ${message.role}`}>{message.content}</div>
+        {message.traces?.length ? (
+          <div className="tool-traces" aria-label="Tool execution trace">
+            {message.traces.map((trace) => (
+              <div className={`tool-trace ${trace.status}`} key={trace.id}>
+                <span className="trace-check">{trace.status === 'success' ? <Check size={11} /> : <X size={11} />}</span>
+                <span><strong>{trace.name.replaceAll('_', ' ')}</strong> · {trace.summary}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {message.preview && (
+          <PreviewCard preview={message.preview} onConfirm={onConfirm} onRefresh={onRefreshPreview} busy={busy} />
+        )}
+        {message.order && (
+          <OrderCard
+            order={message.order}
+            onTrack={onTrack}
+            onCancel={onCancel}
+          />
+        )}
+      </div>
+    </article>
+  )
+}
+
+function Welcome({ onPrompt }: { onPrompt: (prompt: string) => void }) {
+  return (
+    <div className="welcome">
+      <div className="welcome-orb"><span>✦</span></div>
+      <span className="eyebrow">YOUR PERSONAL FOOD COMPANION</span>
+      <h1>What sounds<br />good <em>today?</em></h1>
+      <p>Tell me what you’re craving. I’ll find the right place and take care of the details.</p>
+      <div className="suggestion-grid">
+        {suggestions.map(({ icon: Icon, text, tone }) => (
+          <button className="suggestion-card" key={text} onClick={() => onPrompt(text)}>
+            <span className={`suggestion-icon ${tone}`}><Icon size={17} /></span>
+            <span>{text}</span><ArrowUp size={14} className="suggestion-arrow" />
+          </button>
+        ))}
+      </div>
+      <div className="welcome-note"><ShieldCheck size={14} /> Your dietary preferences are always respected</div>
+    </div>
+  )
+}
+
+function App() {
+  const [session, setSession] = useState<UserSession | null>(() => readSession())
+  const [conversations, setConversations] = useState<string[]>(() => getConversationIds(CONVERSATIONS_KEY))
+  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<VisibleMessage[]>([])
+  const [draft, setDraft] = useState('')
+  const [cart, setCart] = useState<Cart | null>(null)
+  const [cartBusy, setCartBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const [error, setError] = useState('')
+  const [retryMessage, setRetryMessage] = useState('')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false)
+  const endRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const pendingPreview = useMemo(() => getPendingPreview(messages), [messages])
+
+  useEffect(() => {
+    if (!session) return
+    void refreshCart(session.token)
+  }, [session])
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages, sending])
+
+  async function refreshCart(token = session?.token) {
+    if (!token) return
+    setCartBusy(true)
+    try {
+      setCart(await getCart(token))
+    } catch (caught) {
+      handleApiError(caught)
+    } finally {
+      setCartBusy(false)
+    }
+  }
+
+  function handleApiError(caught: unknown) {
+    if (caught instanceof ApiError && caught.status === 401) {
+      logout()
+      setError('Your session expired. Start or reopen a session to continue.')
+      return
+    }
+    setError(caught instanceof Error ? caught.message : 'Something went wrong. Please try again.')
+  }
+
+  function logout() {
+    sessionStorage.removeItem(SESSION_KEY)
+    sessionStorage.removeItem(CONVERSATIONS_KEY)
+    setSession(null)
+    setConversationId(null)
+    setMessages([])
+    setConversations([])
+    setCart(null)
+  }
+
+  function newConversation() {
+    setConversationId(null)
+    setMessages([])
+    setError('')
+    setDrawerOpen(false)
+    textareaRef.current?.focus()
+  }
+
+  async function openConversation(id: string) {
+    if (!session) return
+    setLoadingHistory(true)
+    setConversationId(id)
+    setError('')
+    setDrawerOpen(false)
+    try {
+      const history = await getConversationHistory(session.token, id)
+      setMessages(extractAgentArtifacts(history.messages))
+    } catch (caught) {
+      handleApiError(caught)
+    } finally {
+      setLoadingHistory(false)
+    }
+  }
+
+  async function submitMessage(text = draft) {
+    const message = text.trim()
+    if (!message || !session || sending) return
+    setDraft('')
+    setError('')
+    setRetryMessage('')
+    setSending(true)
+    const temporaryId = `user-${Date.now()}`
+    setMessages((current) => [
+      ...current,
+      { id: temporaryId, role: 'user', content: message },
+    ])
+    try {
+      const result = await sendChatStream(session.token, message, conversationId)
+      setConversationId(result.conversation_id)
+      setConversations((current) => {
+        const next = [result.conversation_id, ...current.filter((id) => id !== result.conversation_id)]
+        sessionStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(next))
+        return next
+      })
+      if (result.trace) {
+        setMessages((current) => [
+          ...current,
+          {
+            id: `assistant-${Date.now()}`,
+            role: 'assistant',
+            content: result.response,
+            traces: result.trace,
+          },
+        ])
+      } else {
+        const history = await getConversationHistory(session.token, result.conversation_id)
+        setMessages(extractAgentArtifacts(history.messages))
+      }
+      await refreshCart(session.token)
+    } catch (caught) {
+      setMessages((current) => current.filter((entry) => entry.id !== temporaryId))
+      setRetryMessage(message)
+      handleApiError(caught)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function changeQuantity(itemId: string, quantity: number) {
+    if (!session) return
+    try {
+      setCart(await updateCartItem(session.token, itemId, quantity))
+      setMessages((current) => current.map((message) => ({ ...message, preview: undefined })))
+      setError('')
+    } catch (caught) {
+      handleApiError(caught)
+    }
+  }
+
+  async function deleteItem(itemId: string) {
+    if (!session) return
+    try {
+      setCart(await removeCartItem(session.token, itemId))
+      setMessages((current) => current.map((message) => ({ ...message, preview: undefined })))
+      setError('')
+    } catch (caught) {
+      handleApiError(caught)
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void submitMessage()
+    }
+  }
+
+  if (!session) return <AuthScreen onSession={setSession} notice={error} />
+
+  return (
+    <main className="app-shell min-h-screen bg-stone-50 text-slate-800">
+      <button
+        className={`mobile-scrim ${drawerOpen || cartDrawerOpen ? 'visible' : ''}`}
+        aria-label="Close navigation or cart panel"
+        onClick={() => { setDrawerOpen(false); setCartDrawerOpen(false) }}
+      />
+      <div className={`sidebar-wrap ${drawerOpen ? 'open' : ''}`}>
+        <Sidebar
+          profile={session.profile}
+          conversations={conversations}
+          activeConversation={conversationId}
+          onNew={newConversation}
+          onOpen={(id) => void openConversation(id)}
+          onLogout={logout}
+        />
+      </div>
+      <section className="main-panel">
+        <header className="topbar">
+          <button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setDrawerOpen(true)}>
+            <MoreHorizontal size={20} />
+          </button>
+          <div className="topbar-context">
+            <span className="online-indicator" />
+            <span>Genie is ready</span>
+          </div>
+          <button className="icon-button help-button" aria-label="Help" title="Ask Genie anything">
+            <CircleHelp size={18} />
+          </button>
+          <button className="mobile-cart-toggle icon-button" aria-label="Open live cart" onClick={() => setCartDrawerOpen(true)}>
+            <ShoppingBag size={18} /><span>{cart?.items.length ?? 0}</span>
+          </button>
+        </header>
+
+        <div className="conversation-scroll">
+          {loadingHistory ? (
+            <div className="history-skeleton" aria-label="Loading conversation">
+              <div className="skeleton skeleton-message user-skeleton" />
+              <div className="skeleton skeleton-message" />
+              <div className="skeleton skeleton-message short" />
+            </div>
+          ) : messages.length === 0 ? (
+            <Welcome onPrompt={(prompt) => void submitMessage(prompt)} />
+          ) : (
+            <div className="message-list">
+              {messages.map((message) => (
+                <MessageBubble
+                  key={message.id}
+                  message={message}
+                  busy={sending}
+                  onConfirm={(large) => {
+                    void submitMessage(large ? 'Confirm large order.' : 'Yes, confirm.')
+                  }}
+                  onRefreshPreview={() => void submitMessage('Please preview my current cart.')}
+                  onTrack={() => {
+                    if (message.order) void submitMessage(`Track order ${message.order.id}.`)
+                  }}
+                  onCancel={() => {
+                    if (message.order) void submitMessage(`Cancel order ${message.order.id}.`)
+                  }}
+                />
+              ))}
+              {sending && (
+                <div className="message-row assistant">
+                  <div className="assistant-avatar"><Sparkles size={15} /></div>
+                  <div className="message-content">
+                    <div className="message-author">Genie</div>
+                    <div className="typing-bubble" aria-label="Genie is thinking">
+                      <span /><span /><span />
+                      <span className="typing-caption">Checking the good stuff…</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div ref={endRef} />
+            </div>
+          )}
+        </div>
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button onClick={() => void refreshCart()} className="text-button">Retry</button>
+            {retryMessage && (
+              <button onClick={() => void submitMessage(retryMessage)} className="text-button">
+                Retry message
+              </button>
+            )}
+            <button aria-label="Dismiss error" onClick={() => setError('')}><X size={15} /></button>
+          </div>
+        )}
+        <div className="composer-wrap">
+          {pendingPreview && (
+            <div className="confirmation-reminder">
+              <ShieldCheck size={15} />
+              Order preview is waiting for your explicit confirmation above.
+            </div>
+          )}
+          <div className="composer">
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Tell Genie what you’re craving…"
+              aria-label="Message Genie"
+              rows={1}
+              maxLength={4000}
+              disabled={sending}
+            />
+            <div className="composer-actions">
+              <span className="keyboard-hint">Enter to send · Shift+Enter for a new line</span>
+              <button
+                className="send-button"
+                aria-label="Send message"
+                onClick={() => void submitMessage()}
+                disabled={!draft.trim() || sending}
+              >
+                {sending ? <span className="spinner light-spinner" /> : <Send size={17} />}
+              </button>
+            </div>
+          </div>
+          <p className="disclaimer">Genie uses live menu and order data. Always double-check your order before confirming.</p>
+        </div>
+      </section>
+      <div className={`cart-drawer ${cartDrawerOpen ? 'open' : ''}`}>
+        <CartPanel
+          cart={cart}
+          busy={cartBusy}
+          onRefresh={() => void refreshCart()}
+          onPreview={() => {
+            setCartDrawerOpen(false)
+            void submitMessage(cart?.items.length ? 'Please preview my current cart.' : 'Find me something delicious to order.')
+          }}
+          onUpdate={(id, quantity) => void changeQuantity(id, quantity)}
+          onRemove={(id) => void deleteItem(id)}
+        />
+      </div>
+    </main>
+  )
+}
+
+export default App
