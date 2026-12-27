@@ -1,0 +1,14 @@
+{
+  "name": "twiggy-genie-evaluation",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:deterministic": "playwright test deterministic",
+    "test:mocked": "playwright test mocked",
+    "test:live": "LIVE_LLM=1 playwright test live",
+    "report": "node report/generate-html.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0"
+  }
+}

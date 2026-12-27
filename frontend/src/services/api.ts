@@ -5,6 +5,26 @@ export type EvalProfile = {
   budget: number
 }
 
+export type AccountProfile = {
+  id: string
+  name: string
+  email: string
+  address: string | null
+  diet: 'veg' | 'jain' | 'nonveg'
+  allergens: string[]
+  default_budget: number | null
+}
+
+export type AccountSignup = {
+  name: string
+  email: string
+  password: string
+  address: string
+  diet: 'veg' | 'jain' | 'nonveg'
+  allergens: string[]
+  default_budget: number
+}
+
 export type CartItem = {
   id: string
   dish_id: string
@@ -139,6 +159,48 @@ export async function createEvaluationSession(profile: EvalProfile): Promise<str
   const body = (await response.json()) as { token: string }
   if (!body.token) throw new ApiError('The backend returned an invalid session.', 502)
   return body.token
+}
+
+export async function signupAccount(profile: AccountSignup): Promise<string> {
+  const response = await fetch(`${API_BASE}/api/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(profile),
+  })
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new ApiError(body.detail ?? 'Could not create account.', response.status)
+  }
+  const body = (await response.json()) as { token: string }
+  return body.token
+}
+
+export async function loginAccount(email: string, password: string): Promise<string> {
+  const response = await fetch(`${API_BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string }
+    throw new ApiError(body.detail ?? 'Could not log in.', response.status)
+  }
+  const body = (await response.json()) as { token: string }
+  return body.token
+}
+
+export async function getAccountProfile(token: string): Promise<AccountProfile> {
+  return request<AccountProfile>('/api/profile', token)
+}
+
+export async function updateAccountProfile(
+  token: string,
+  patch: Partial<Pick<AccountProfile, 'address' | 'diet' | 'allergens' | 'default_budget'>>
+): Promise<AccountProfile> {
+  return request<AccountProfile>('/api/profile', token, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
 }
 
 export async function getCart(token: string) {

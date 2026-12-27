@@ -252,6 +252,23 @@ def test_mcp_track_unknown_order_is_rejected(commerce_client) -> None:
     assert unknown.is_error is True
 
 
+def test_mcp_allergen_error_contains_restricted_and_dish_intersection(commerce_client) -> None:
+    token = _token(commerce_client, allergens=["dairy"])
+    result = _mcp_call(
+        commerce_client.app,
+        token,
+        "add_to_cart",
+        {"dish_id": "D0076", "quantity": 1},
+    )
+    assert result.is_error is True
+    text = result.content[0].text
+    payload = json.loads(text[text.find("{"):])
+    assert payload["details"]["validation"] == "allergen_restriction"
+    assert payload["details"]["restricted_allergens"] == ["dairy"]
+    assert payload["details"]["dish_allergens"] == ["dairy", "tree_nut"]
+    assert payload["details"]["nonrestricted_dish_allergens"] == ["tree_nut"]
+
+
 def test_mcp_track_latest_no_orders_and_multiple_orders(commerce_client) -> None:
     token = _token(commerce_client)
 

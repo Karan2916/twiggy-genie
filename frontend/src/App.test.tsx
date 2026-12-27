@@ -16,6 +16,8 @@ vi.mock('./services/api', async () => {
     ...actual,
     createEvaluationSession: vi.fn(),
     getCart: vi.fn(),
+    getAccountProfile: vi.fn(),
+    updateAccountProfile: vi.fn(),
     getConversationHistory: vi.fn(),
     removeCartItem: vi.fn(),
     sendChatStream: vi.fn(),
@@ -25,15 +27,19 @@ vi.mock('./services/api', async () => {
 
 import {
   createEvaluationSession,
+  getAccountProfile,
   getCart,
   getConversationHistory,
   removeCartItem,
   sendChatStream,
   updateCartItem,
+  updateAccountProfile,
 } from './services/api'
 
 const mockedCreateSession = vi.mocked(createEvaluationSession)
 const mockedGetCart = vi.mocked(getCart)
+const mockedGetAccountProfile = vi.mocked(getAccountProfile)
+const mockedUpdateAccountProfile = vi.mocked(updateAccountProfile)
 const mockedGetHistory = vi.mocked(getConversationHistory)
 const mockedRemoveItem = vi.mocked(removeCartItem)
 const mockedSendChat = vi.mocked(sendChatStream)
@@ -113,6 +119,15 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
   mockedGetCart.mockResolvedValue(cart)
+  mockedGetAccountProfile.mockResolvedValue({
+    id: 'user-1',
+    name: 'Test Diner',
+    email: 'diner@example.com',
+    address: '1 Food Street',
+    diet: 'veg',
+    allergens: ['peanut'],
+    default_budget: 500,
+  })
 })
 
 afterEach(() => cleanup())
@@ -158,6 +173,34 @@ describe('Twiggy Genie frontend', () => {
     await waitFor(() => expect(mockedGetCart).toHaveBeenCalledWith('known-token'))
     expect(await screen.findByText('Welcome back')).toBeInTheDocument()
     expect(sessionStorage.getItem('twiggy.session')).toContain('known-token')
+  })
+
+  it('shows and edits the authenticated profile', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedUpdateAccountProfile.mockResolvedValue({
+      id: 'user-1',
+      name: 'Test Diner',
+      email: 'diner@example.com',
+      address: '2 New Street',
+      diet: 'jain',
+      allergens: ['dairy'],
+      default_budget: 750,
+    })
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'Profile' }))
+    expect(await screen.findByRole('dialog', { name: 'Profile' })).toBeInTheDocument()
+    expect(screen.getByText('diner@example.com')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit Profile' }))
+    const address = screen.getByLabelText('Address')
+    await user.clear(address)
+    await user.type(address, '2 New Street')
+    await user.selectOptions(screen.getByLabelText('Diet preference'), 'jain')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(mockedUpdateAccountProfile).toHaveBeenCalled())
+    expect(await screen.findByText('Profile updated successfully.')).toBeInTheDocument()
   })
 
   it('returns to the session screen when the backend rejects an expired token', async () => {

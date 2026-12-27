@@ -149,6 +149,53 @@ def test_new_conversation_tracks_latest_order_without_order_id(commerce_client) 
     assert order["id"] in response.json()["response"]
 
 
+def test_confirmation_after_profile_allergen_change_revalidates_cart(commerce_client) -> None:
+    signup = commerce_client.post(
+        "/api/auth/signup",
+        json={
+            "name": "Rasmalai Diner",
+            "email": "rasmalai-profile@example.com",
+            "password": "correct horse battery",
+            "address": "31 Biryani Express",
+            "diet": "veg",
+            "allergens": [],
+            "default_budget": 500,
+        },
+    )
+    token = signup.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert commerce_client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0151", "quantity": 1},
+    ).status_code == 201
+    preview = commerce_client.post("/api/orders/preview", headers=headers)
+    assert preview.status_code == 200
+
+    patched = commerce_client.patch(
+        "/api/profile",
+        headers=headers,
+        json={"allergens": ["dairy"]},
+    )
+    assert patched.status_code == 200
+
+    provider = ScriptedProvider(
+        [
+            _tool_call("preview_order", {}),
+            LLMResponse(
+                "Rasmalai (Special) cannot be previewed because dairy is now restricted.",
+                [],
+            ),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+
+    response = _chat(commerce_client, token, "Yes, confirm.")
+    assert response.status_code == 200
+    assert "dairy" in response.json()["response"].casefold()
+    assert "expired" not in response.json()["response"].casefold()
+
+
 def _token(
     client,
     *,

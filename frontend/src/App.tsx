@@ -14,18 +14,24 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  UserRound,
   Utensils,
   X,
 } from 'lucide-react'
 import {
   ApiError,
   createEvaluationSession,
+  getAccountProfile,
   getCart,
   getConversationHistory,
   getConversationIds,
   removeCartItem,
   sendChatStream,
   updateCartItem,
+  updateAccountProfile,
+  loginAccount,
+  signupAccount,
+  type AccountProfile,
   type Cart,
   type ChatMessage,
   type ConversationHistoryMessage,
@@ -242,12 +248,16 @@ function getPendingPreview(messages: VisibleMessage[]) {
 }
 
 function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) => void; notice: string }) {
-  const [mode, setMode] = useState<'new' | 'existing'>('new')
+  const [mode, setMode] = useState<'signup' | 'login' | 'evaluation' | 'existing'>('evaluation')
   const [diet, setDiet] = useState<EvalProfile['diet']>('veg')
   const [allergens, setAllergens] = useState('')
   const [city, setCity] = useState('Bengaluru')
   const [budget, setBudget] = useState('500')
   const [token, setToken] = useState('')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [address, setAddress] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -260,6 +270,28 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
         if (!token.trim()) throw new Error('Enter your bearer token to continue.')
         await getCart(token.trim())
         const session = { token: token.trim(), profile: null }
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+        onSession(session)
+        return
+      }
+      if (mode === 'signup') {
+        const bearerToken = await signupAccount({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          address: address.trim(),
+          diet,
+          allergens: allergens.split(',').map((item) => item.trim()).filter(Boolean),
+          default_budget: Number(budget),
+        })
+        const session = { token: bearerToken, profile: { diet, allergens: allergens.split(',').map((item) => item.trim()).filter(Boolean), city: 'Bengaluru', budget: Number(budget) } }
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+        onSession(session)
+        return
+      }
+      if (mode === 'login') {
+        const bearerToken = await loginAccount(email.trim(), password)
+        const session = { token: bearerToken, profile: null }
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
         onSession(session)
         return
@@ -302,20 +334,30 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
         <Brand />
         <div className="auth-form-wrap">
           <span className="eyebrow">YOUR FOOD, YOUR WAY</span>
-          <h2>{mode === 'new' ? 'Let’s get you started' : 'Welcome back'}</h2>
+          <h2>{mode === 'signup' ? 'Create your account' : mode === 'login' ? 'Welcome back' : mode === 'evaluation' ? 'Let’s get you started' : 'Welcome back'}</h2>
           <p className="muted">
-            {mode === 'new'
-              ? 'Set your preferences for a fresh Twiggy evaluation session.'
-              : 'Continue with a bearer token from your Twiggy session.'}
+            {mode === 'signup'
+              ? 'Create an account with your delivery and food preferences.'
+              : mode === 'login'
+                ? 'Log in with your account email and password.'
+                : mode === 'evaluation'
+                  ? 'Set your preferences for a fresh Twiggy evaluation session.'
+                  : 'Continue with a bearer token from your Twiggy session.'}
           </p>
           <div className="auth-tabs" role="tablist" aria-label="Session options">
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'new'}
-              className={mode === 'new' ? 'active' : ''}
-              onClick={() => setMode('new')}
+              aria-selected={mode === 'signup'}
+              className={mode === 'signup' ? 'active' : ''}
+              onClick={() => setMode('signup')}
             >
+              Sign up
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'login'} className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>
+              Log in
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'evaluation'} className={mode === 'evaluation' ? 'active' : ''} onClick={() => setMode('evaluation')}>
               New session
             </button>
             <button
@@ -329,7 +371,24 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
             </button>
           </div>
           <form onSubmit={submit} className="auth-form">
-            {mode === 'new' ? (
+            {mode === 'signup' ? (
+              <>
+                <label>Name<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
+                <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+                <label>Password<input required type="password" minLength={8} maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+                <label>Address<input required maxLength={500} value={address} onChange={(event) => setAddress(event.target.value)} /></label>
+                <div className="form-row">
+                  <label>Food preference<select value={diet} onChange={(event) => setDiet(event.target.value as EvalProfile['diet'])}><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="nonveg">Non-vegetarian</option></select></label>
+                  <label>Budget <span className="currency">₹</span><input required type="number" min="0" value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
+                </div>
+                <label>Allergens <span className="field-hint">comma separated</span><input value={allergens} onChange={(event) => setAllergens(event.target.value)} placeholder="peanuts, dairy" /></label>
+              </>
+            ) : mode === 'login' ? (
+              <>
+                <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+                <label>Password<input required type="password" maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+              </>
+            ) : mode === 'evaluation' ? (
               <>
                 <label>
                   Your city
@@ -389,7 +448,15 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
             {(error || notice) && <p className="form-error" role="alert">{error || notice}</p>}
             <button className="button-primary auth-submit" type="submit" disabled={busy}>
               {busy ? <span className="spinner" /> : <Sparkles size={17} />}
-              {busy ? 'Starting your session…' : mode === 'new' ? 'Start my session' : 'Continue securely'}
+              {busy
+                ? 'Please wait…'
+                : mode === 'signup'
+                  ? 'Create account'
+                  : mode === 'login'
+                    ? 'Log in'
+                    : mode === 'evaluation'
+                      ? 'Start my session'
+                      : 'Continue securely'}
             </button>
           </form>
           <p className="auth-note">
@@ -397,8 +464,7 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
             Your session token stays in this browser tab and is never shown in chat.
           </p>
           <p className="backend-auth-note">
-            Account signup/password login aren’t provided by the current backend.
-            New sessions use its evaluation-token endpoint.
+            Account sessions and evaluation sessions use authenticated bearer tokens.
           </p>
         </div>
       </section>
@@ -422,6 +488,7 @@ function Sidebar({
   onNew,
   onOpen,
   onLogout,
+  onProfile,
 }: {
   profile: EvalProfile | null
   conversations: string[]
@@ -429,6 +496,7 @@ function Sidebar({
   onNew: () => void
   onOpen: (id: string) => void
   onLogout: () => void
+  onProfile: () => void
 }) {
   return (
     <aside className="left-sidebar">
@@ -467,6 +535,9 @@ function Sidebar({
         {profile?.allergens.length ? (
           <div className="allergen-note">Avoiding {profile.allergens.join(', ')}</div>
         ) : null}
+        <button className="logout-button" onClick={onProfile}>
+          <UserRound size={16} /> Profile
+        </button>
         <button className="logout-button" onClick={onLogout}>
           <LogOut size={16} /> Log out
         </button>
@@ -750,6 +821,91 @@ function Welcome({ onPrompt }: { onPrompt: (prompt: string) => void }) {
   )
 }
 
+const PROFILE_ALLERGENS = ['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut']
+
+function ProfileModal({
+  profile,
+  busy,
+  message,
+  error,
+  onClose,
+  onSave,
+}: {
+  profile: AccountProfile
+  busy: boolean
+  message: string
+  error: string
+  onClose: () => void
+  onSave: (patch: Partial<Pick<AccountProfile, 'address' | 'diet' | 'allergens' | 'default_budget'>>) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [address, setAddress] = useState(profile.address ?? '')
+  const [diet, setDiet] = useState(profile.diet)
+  const [allergens, setAllergens] = useState<string[]>(profile.allergens)
+  const [budget, setBudget] = useState(String(profile.default_budget ?? 0))
+
+  function startEdit() {
+    setAddress(profile.address ?? '')
+    setDiet(profile.diet)
+    setAllergens(profile.allergens)
+    setBudget(String(profile.default_budget ?? 0))
+    setEditing(true)
+  }
+
+  return (
+    <div className="profile-modal-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section className="profile-modal" role="dialog" aria-modal="true" aria-label="Profile">
+        <div className="profile-modal-heading">
+          <div><span className="eyebrow">YOUR ACCOUNT</span><h2>Profile</h2></div>
+          <button className="icon-button" onClick={onClose} aria-label="Close profile"><X size={18} /></button>
+        </div>
+        {message && <p className="profile-success" role="status">{message}</p>}
+        {error && <p className="profile-error" role="alert">{error}</p>}
+        {!editing ? (
+          <>
+            <dl className="profile-details">
+              <div><dt>Name</dt><dd>{profile.name}</dd></div>
+              <div><dt>Email</dt><dd>{profile.email}</dd></div>
+              <div><dt>Address</dt><dd>{profile.address || 'Not set'}</dd></div>
+              <div><dt>Diet</dt><dd>{profile.diet === 'veg' ? 'Vegetarian' : profile.diet === 'jain' ? 'Jain' : 'Non-vegetarian'}</dd></div>
+              <div><dt>Allergens</dt><dd>{profile.allergens.join(', ') || 'None'}</dd></div>
+              <div><dt>Default budget</dt><dd>{profile.default_budget == null ? 'Not set' : `₹${profile.default_budget}`}</dd></div>
+            </dl>
+            <button className="button-primary profile-save" onClick={startEdit}>Edit Profile</button>
+          </>
+        ) : (
+          <form className="profile-edit-form" onSubmit={(event) => {
+            event.preventDefault()
+            onSave({ address: address.trim(), diet, allergens, default_budget: Number(budget) })
+          }}>
+            <label>Address<input required maxLength={500} value={address} onChange={(event) => setAddress(event.target.value)} /></label>
+            <label>Diet preference<select value={diet} onChange={(event) => setDiet(event.target.value as AccountProfile['diet'])}>
+              <option value="veg">Vegetarian</option>
+              <option value="nonveg">Non-vegetarian</option>
+              <option value="jain">Jain</option>
+            </select></label>
+            <fieldset className="allergen-options"><legend>Allergens</legend>
+              {PROFILE_ALLERGENS.map((allergen) => (
+                <label key={allergen}>
+                  <input type="checkbox" checked={allergens.includes(allergen)} onChange={(event) => setAllergens((current) => event.target.checked ? [...current, allergen] : current.filter((item) => item !== allergen))} />
+                  {allergen === 'tree_nut' ? 'Tree nut' : allergen[0].toUpperCase() + allergen.slice(1)}
+                </label>
+              ))}
+            </fieldset>
+            <label>Default budget<input required type="number" min="0" value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
+            <div className="profile-actions">
+              <button type="button" className="text-button" onClick={() => setEditing(false)}>Cancel</button>
+              <button className="button-primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+            </div>
+          </form>
+        )}
+      </section>
+    </div>
+  )
+}
+
 function App() {
   const [session, setSession] = useState<UserSession | null>(() => readSession())
   const [conversations, setConversations] = useState<string[]>(() => getConversationIds(CONVERSATIONS_KEY))
@@ -764,6 +920,11 @@ function App() {
   const [retryMessage, setRetryMessage] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false)
+  const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileMessage, setProfileMessage] = useState('')
+  const [profileError, setProfileError] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
   const conversationScrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -773,6 +934,9 @@ function App() {
   useEffect(() => {
     if (!session) return
     void refreshCart(session.token)
+    void getAccountProfile(session.token)
+      .then(setAccountProfile)
+      .catch(() => setAccountProfile(null))
   }, [session])
 
   useEffect(() => {
@@ -930,8 +1094,45 @@ function App() {
           onNew={newConversation}
           onOpen={(id) => void openConversation(id)}
           onLogout={logout}
+          onProfile={() => {
+            setProfileMessage('')
+            setProfileError('')
+            setProfileOpen(true)
+          }}
         />
       </div>
+      {profileOpen && accountProfile && (
+        <ProfileModal
+          profile={accountProfile}
+          busy={profileBusy}
+          message={profileMessage}
+          error={profileError}
+          onClose={() => setProfileOpen(false)}
+          onSave={async (patch) => {
+            setProfileBusy(true)
+            setProfileMessage('')
+            setProfileError('')
+            try {
+              const updated = await updateAccountProfile(session.token, patch)
+              setAccountProfile(updated)
+              setSession((current) => current ? {
+                ...current,
+                profile: current.profile ? {
+                  ...current.profile,
+                  diet: updated.diet,
+                  allergens: updated.allergens,
+                  budget: updated.default_budget ?? 0,
+                } : current.profile,
+              } : current)
+              setProfileMessage('Profile updated successfully.')
+            } catch (caught) {
+              setProfileError(caught instanceof Error ? caught.message : 'Could not update profile.')
+            } finally {
+              setProfileBusy(false)
+            }
+          }}
+        />
+      )}
       <section className="main-panel">
         <header className="topbar">
           <button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setDrawerOpen(true)}>

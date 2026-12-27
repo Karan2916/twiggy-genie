@@ -113,6 +113,26 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .logout-button { width: 100%; display: flex; align-items: center; gap: 9px; margin-top: 12px; padding: 10px 8px; color: #818d85; font-size: 12px; border: 0; border-radius: 8px; background: transparent; }
 .logout-button:hover { color: #aa4e41; background: #f7eeea; }
 
+.profile-modal-backdrop { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; padding: 20px; background: #10291b55; }
+.profile-modal { width: min(520px, 100%); max-height: 90dvh; overflow-y: auto; padding: 22px; border-radius: 16px; background: #fffefa; box-shadow: 0 22px 60px #10291b30; }
+.profile-modal-heading { display: flex; align-items: flex-start; justify-content: space-between; }
+.profile-modal-heading h2 { margin: 6px 0 14px; color: #214535; font: 800 24px 'Manrope', sans-serif; }
+.profile-details { display: grid; gap: 8px; margin: 0 0 18px; }
+.profile-details div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #edf0e9; }
+.profile-details dt { color: #929d96; font-size: 11px; }
+.profile-details dd { margin: 0; color: #405649; font-size: 12px; overflow-wrap: anywhere; }
+.profile-save { width: 100%; padding: 11px; }
+.profile-edit-form { display: grid; gap: 13px; }
+.profile-edit-form label { display: grid; gap: 6px; color: #52645a; font-size: 11px; font-weight: 700; }
+.profile-edit-form input:not([type='checkbox']), .profile-edit-form select { width: 100%; padding: 9px 10px; border: 1px solid #dfe6dc; border-radius: 8px; background: #fff; }
+.allergen-options { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 10px; border: 1px solid #e5e9e2; border-radius: 9px; }
+.allergen-options legend { padding: 0 5px; color: #52645a; font-size: 11px; font-weight: 700; }
+.allergen-options label { grid-template-columns: 18px minmax(0, 1fr); align-items: center; font-weight: 500; }
+.profile-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
+.profile-actions .button-primary { padding: 9px 16px; }
+.profile-success { color: #477656; font-size: 11px; }
+.profile-error { color: #974c41; font-size: 11px; }
+
 .main-panel { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; position: relative; overflow: hidden; }
 .topbar { height: 66px; flex: 0 0 66px; display: flex; justify-content: flex-end; align-items: center; gap: 16px; padding: 0 30px; border-bottom: 1px solid #eceee9; background: #fffefa; }
 .topbar-context { display: inline-flex; align-items: center; gap: 8px; color: #738178; font-size: 11px; font-weight: 600; }
@@ -279,7 +299,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .auth-form-wrap { width: min(430px, 100%); margin: auto; padding: 36px 0; }
 .auth-form-wrap h2 { margin: 10px 0 6px; color: #214535; font: 800 27px 'Manrope', sans-serif; letter-spacing: -.8px; }
 .muted { color: #8b9790; font-size: 12px; line-height: 1.6; }
-.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 25px 0 21px; padding: 4px; border-radius: 10px; background: #f1f3ed; }
+.auth-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 25px 0 21px; padding: 4px; border-radius: 10px; background: #f1f3ed; }
 .auth-tabs button { padding: 9px; color: #87938b; font-size: 11px; font-weight: 700; border: 0; border-radius: 7px; background: transparent; }
 .auth-tabs button.active { color: #315c43; background: #fff; box-shadow: 0 2px 5px #15291a12; }
 .auth-form { display: grid; gap: 14px; }

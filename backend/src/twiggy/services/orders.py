@@ -92,7 +92,13 @@ def _cart_snapshot(
     destination = resolve_destination(session, default_city=profile.city)
 
     for item, dish, restaurant in rows:
-        validate_dish_for_profile(dish, profile)
+        try:
+            validate_dish_for_profile(dish, profile)
+        except CommerceError as exc:
+            raise CommerceError(
+                exc.status_code,
+                f"{dish.name}: {exc.detail}",
+            ) from exc
         if not restaurant.is_open:
             raise CommerceError(409, "This restaurant is closed and cannot accept orders.")
         line_total = dish.price * item.quantity

@@ -1,4 +1,5 @@
 import logging
+import json
 import uuid
 from collections.abc import Callable
 from typing import Annotated, TypeVar
@@ -52,7 +53,16 @@ def _run_commerce_operation(
             return result
         except CommerceError as exc:
             session.rollback()
-            raise ToolError(exc.detail) from exc
+            raise ToolError(
+                json.dumps(
+                    {
+                        "error": exc.detail,
+                        **({"details": exc.details} if exc.details else {}),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            ) from exc
         except ToolError:
             session.rollback()
             raise

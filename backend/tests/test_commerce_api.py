@@ -182,6 +182,28 @@ def test_cart_crud_and_owner_isolation(commerce_client) -> None:
     assert removed.json()["total_amount"] == 0
 
 
+def test_allergen_restriction_validation_intersections(commerce_client) -> None:
+    from twiggy.models import Dish
+
+    factory = commerce_client.app.state.test_session_factory
+
+    headers = _headers(commerce_client, allergens=["dairy"])
+    with factory() as session:
+        dish = session.get(Dish, "D0001")
+        dish.allergens = ["dairy", "tree_nut"]
+        session.commit()
+
+    result = commerce_client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+    assert result.status_code == 409
+    assert result.json()["details"]["restricted_allergens"] == ["dairy"]
+    assert result.json()["details"]["dish_allergens"] == ["dairy", "tree_nut"]
+    assert result.json()["details"]["nonrestricted_dish_allergens"] == ["tree_nut"]
+
+
 def test_cart_rejects_invalid_diet_allergens_and_quantities(commerce_client) -> None:
     vegetarian = _headers(commerce_client)
     assert _add_item(commerce_client, vegetarian, "D0002").status_code == 409

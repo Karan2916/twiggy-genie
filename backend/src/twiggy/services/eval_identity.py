@@ -39,6 +39,7 @@ def create_eval_identity(
     expires_at = now + timedelta(seconds=token_ttl_seconds)
     bearer_token = secrets.token_urlsafe(32)
     user = User(
+        name="Evaluation user",
         email=f"{uuid.uuid4().hex}@eval.twiggy.invalid",
         password_hash=_hash_generated_password(secrets.token_urlsafe(32)),
     )

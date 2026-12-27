@@ -41,9 +41,12 @@ def validate_dish_for_profile(dish: Dish, profile: UserProfile) -> None:
     ):
         raise CommerceError(409, "This dish is not marked Jain-friendly.")
 
-    if not isinstance(dish.allergens, list) or any(
+    if (
+        not isinstance(dish.allergens, list)
+        or any(
         not isinstance(allergen, str) or not allergen.strip()
         for allergen in dish.allergens
+        )
     ):
         raise CommerceError(
             409,
@@ -57,8 +60,20 @@ def validate_dish_for_profile(dish: Dish, profile: UserProfile) -> None:
             409,
             "Dish allergen information cannot be interpreted; safety cannot be verified.",
         ) from exc
-    if user_allergens.intersection(dish_allergens):
-        raise CommerceError(409, "This dish contains an allergen in the user's profile.")
+    restricted = sorted(user_allergens.intersection(dish_allergens))
+    if restricted:
+        dish_allergens_sorted = sorted(dish_allergens)
+        nonrestricted = sorted(dish_allergens.difference(user_allergens))
+        raise CommerceError(
+            409,
+            "This dish contains restricted allergens.",
+            details={
+                "validation": "allergen_restriction",
+                "restricted_allergens": restricted,
+                "dish_allergens": dish_allergens_sorted,
+                "nonrestricted_dish_allergens": nonrestricted,
+            },
+        )
 
 
 def dish_is_safe_for_profile(dish: Dish, profile: UserProfile) -> bool:

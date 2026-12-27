@@ -1,0 +1,138 @@
+{
+  "generated_at": "2026-12-27T10:12:11.390Z",
+  "summary": {
+    "total": 7,
+    "passed": 6,
+    "failed": 0,
+    "skipped": 1
+  },
+  "results": [
+    {
+      "title": "restaurant, menu, cart, preview, place, track, cancel state",
+      "file": "tests\\deterministic\\commerce-api.spec.ts",
+      "status": "passed",
+      "duration_ms": 1526,
+      "evaluation": {
+        "expected": "restaurant/menu/cart/preview/place/track/cancel",
+        "outcomes": {
+          "restaurants": true,
+          "menu": true,
+          "cart": true,
+          "preview": true,
+          "placed": true,
+          "tracked": true,
+          "cancelled": true,
+          "orderIdPresent": true
+        }
+      },
+      "started_at": "2026-12-27T10:10:55.822Z"
+    },
+    {
+      "title": "account signup, login, profile edit, and user isolation",
+      "file": "tests\\deterministic\\auth-profile.spec.ts",
+      "status": "passed",
+      "duration_ms": 6117,
+      "started_at": "2026-12-27T10:10:55.845Z"
+    },
+    {
+      "title": "closed restaurant, replay, cross-user, budget, and profile-change guards",
+      "file": "tests\\deterministic\\guardrails.spec.ts",
+      "status": "passed",
+      "duration_ms": 2288,
+      "started_at": "2026-12-27T10:11:02.540Z"
+    },
+    {
+      "title": "allergen and diet restrictions are backend enforced",
+      "file": "tests\\deterministic\\safety-profile.spec.ts",
+      "status": "passed",
+      "duration_ms": 1378,
+      "started_at": "2026-12-27T10:11:04.839Z"
+    },
+    {
+      "title": "live GPT-4.1 conversation",
+      "file": "tests\\live\\live.spec.ts",
+      "status": "skipped",
+      "duration_ms": 595,
+      "started_at": "2026-12-27T10:11:06.228Z"
+    },
+    {
+      "title": "eight MCP tools are exposed and exercised through official MCP client",
+      "file": "tests\\deterministic\\commerce-mcp.spec.ts",
+      "status": "passed",
+      "duration_ms": 16119,
+      "evaluation": {
+        "tool_calls": [
+          "__list_tools__",
+          "search_restaurants",
+          "get_menu",
+          "add_to_cart",
+          "view_cart",
+          "preview_order",
+          "place_order",
+          "track_order",
+          "cancel_order"
+        ],
+        "expected": "eight tools exposed and invoked",
+        "outcomes": [
+          {
+            "tool": "__list_tools__",
+            "names": [
+              "search_restaurants",
+              "get_menu",
+              "add_to_cart",
+              "view_cart",
+              "preview_order",
+              "place_order",
+              "track_order",
+              "cancel_order"
+            ]
+          },
+          {
+            "tool": "search_restaurants",
+            "is_error": false
+          },
+          {
+            "tool": "get_menu",
+            "is_error": false
+          },
+          {
+            "tool": "add_to_cart",
+            "is_error": false
+          },
+          {
+            "tool": "view_cart",
+            "is_error": false
+          },
+          {
+            "tool": "preview_order",
+            "is_error": false
+          },
+          {
+            "tool": "place_order",
+            "is_error": false
+          },
+          {
+            "tool": "track_order",
+            "is_error": false
+          },
+          {
+            "tool": "cancel_order",
+            "is_error": false
+          }
+        ]
+      },
+      "started_at": "2026-12-27T10:10:57.441Z"
+    },
+    {
+      "title": "mocked LLM backend scenarios",
+      "file": "tests\\mocked\\mocked.spec.ts",
+      "status": "passed",
+      "duration_ms": 62694,
+      "evaluation": {
+        "expected": "mocked agent API suite passes",
+        "output": "\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m.\u001b[0m\u001b[32m                                             [100%]\u001b[0m\r\n\u001b[32m\u001b[32m\u001b[1m28 passed\u001b[0m\u001b[32m in 48.87s\u001b[0m\u001b[0m\r\n"
+      },
+      "started_at": "2026-12-27T10:11:06.838Z"
+    }
+  ]
+}

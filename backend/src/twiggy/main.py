@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from twiggy.api.routes.commerce import router as commerce_router
 from twiggy.api.routes.chat import router as chat_router
 from twiggy.api.routes.eval import router as eval_router
+from twiggy.api.routes.account import router as account_router
 from twiggy.config import Settings, get_settings
 from twiggy.db.session import SessionLocal
 from twiggy.mcp.auth import BearerAuthMiddleware, SessionFactory
@@ -51,6 +52,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.include_router(eval_router)
+    app.include_router(account_router)
     app.include_router(commerce_router)
     app.include_router(chat_router)
     app.add_middleware(
@@ -63,10 +65,10 @@ def create_app(
 
     @app.exception_handler(CommerceError)
     def handle_commerce_error(_request: Request, exc: CommerceError) -> JSONResponse:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"detail": exc.detail},
-        )
+        content: dict[str, object] = {"detail": exc.detail}
+        if exc.details:
+            content["details"] = exc.details
+        return JSONResponse(status_code=exc.status_code, content=content)
 
     @app.get("/health", tags=["operations"])
     def health_check() -> dict[str, str]:
