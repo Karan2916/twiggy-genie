@@ -97,6 +97,23 @@ class OrderResponse(BaseModel):
     created_at: datetime
 
 
+class OrderHistoryItem(BaseModel):
+    id: uuid.UUID
+    short_id: str
+    restaurant_name: str
+    items: list[CartItemResponse]
+    total_amount: int
+    created_at: datetime
+    status: OrderStatus
+    eta_minutes: int | None
+
+
+class OrderHistoryResponse(BaseModel):
+    orders: list[OrderHistoryItem]
+    limit: int
+    has_more: bool
+
+
 class TrackLookupResponse(BaseModel):
     kind: Literal["no_orders", "ambiguous"]
     message: str

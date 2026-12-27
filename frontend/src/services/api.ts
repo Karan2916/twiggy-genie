@@ -70,7 +70,7 @@ export type ChatResponse = {
 export type ToolTrace = {
   id: string
   name: string
-  status: 'success' | 'error'
+  status: 'waiting' | 'running' | 'success' | 'error' | 'completed' | 'failed'
   summary: string
 }
 
@@ -91,6 +91,23 @@ export type OrderData = {
   city: string
   eta_minutes: number
   items: CartItem[]
+}
+
+export type OrderHistoryEntry = {
+  id: string
+  short_id: string
+  restaurant_name: string
+  items: CartItem[]
+  total_amount: number
+  created_at: string
+  status: OrderData['status']
+  eta_minutes: number | null
+}
+
+export type OrderHistory = {
+  orders: OrderHistoryEntry[]
+  limit: number
+  has_more: boolean
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
@@ -220,6 +237,25 @@ export async function removeCartItem(token: string, itemId: string) {
   })
 }
 
+export async function getOrderHistory(
+  token: string,
+  filters: {
+    limit?: number
+    status?: OrderData['status']
+    date_from?: string
+    date_to?: string
+  } = {},
+) {
+  const params = new URLSearchParams()
+  if (filters.limit != null) params.set('limit', String(filters.limit))
+  if (filters.status) params.set('status', filters.status)
+  if (filters.date_from) params.set('date_from', filters.date_from)
+  if (filters.date_to) params.set('date_to', filters.date_to)
+  const search = params.toString()
+  const query = search ? `?${search}` : ''
+  return request<OrderHistory>(`/api/orders${query}`, token)
+}
+
 export async function getConversationHistory(token: string, conversationId: string) {
   return request<ConversationHistory>(
     `/api/chat/${encodeURIComponent(conversationId)}/history`,
@@ -231,6 +267,10 @@ export async function sendChatStream(
   token: string,
   message: string,
   conversationId: string | null,
+  callbacks?: {
+    onTextDelta?: (text: string) => void
+    onEvent?: (eventName: string, data: Record<string, unknown>) => void
+  },
 ): Promise<ChatResponse> {
   let response: Response
   try {
@@ -270,27 +310,139 @@ export async function sendChatStream(
   const decoder = new TextDecoder()
   let buffer = ''
   let result: ChatResponse | null = null
+  let messageCompleteSeen = false
+  let streamFailed = false
+  let streamErrorMessage = ''
   while (true) {
     const { done, value } = await reader.read()
     buffer += decoder.decode(value, { stream: !done })
     const frames = buffer.split(/\r?\n\r?\n/)
     buffer = frames.pop() ?? ''
     for (const frame of frames) {
+      if (!frame.trim()) continue
+      const lines = frame.split(/\r?\n/)
+      if (lines.every((line) => !line || line.startsWith(':'))) continue
       let eventName = 'message'
       const data: string[] = []
-      for (const line of frame.split(/\r?\n/)) {
+      for (const line of lines) {
+        if (!line || line.startsWith(':')) continue
         if (line.startsWith('event:')) eventName = line.slice(6).trim()
         if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
       }
-      if (eventName === 'message' && data.length) {
+      if (!eventName || eventName === 'ping' || eventName === 'heartbeat' || eventName === 'done') continue
+      if (eventName === 'text_delta' && data.length) {
         try {
-          result = JSON.parse(data.join('\n')) as ChatResponse
+          const payload = JSON.parse(data.join('\n')) as { text?: string }
+          if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string') {
+            throw new Error('invalid text_delta')
+          }
+          if (payload.text) callbacks?.onTextDelta?.(payload.text)
+          callbacks?.onEvent?.(eventName, payload)
         } catch {
-          throw new ApiError('Twiggy returned an invalid chat response.', 502)
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (eventName === 'message_complete' && data.length) {
+        try {
+          const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          if (
+            !payload ||
+            typeof payload !== 'object' ||
+            typeof payload.conversation_id !== 'string' ||
+            typeof payload.response !== 'string'
+          ) {
+            throw new Error('invalid message_complete')
+          }
+          if (!messageCompleteSeen) {
+            result = {
+              conversation_id: payload.conversation_id,
+              response: payload.response,
+              ...(payload.trace && Array.isArray(payload.trace) ? { trace: payload.trace as ChatResponse['trace'] } : {}),
+            }
+            messageCompleteSeen = true
+          }
+          callbacks?.onEvent?.(eventName, payload)
+        } catch {
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (eventName === 'message' && data.length) {
+        if (messageCompleteSeen) continue
+        try {
+          const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          if (
+            !payload ||
+            typeof payload !== 'object' ||
+            typeof payload.conversation_id !== 'string' ||
+            typeof payload.response !== 'string'
+          ) {
+            throw new Error('invalid legacy message')
+          }
+          result = {
+            conversation_id: payload.conversation_id,
+            response: payload.response,
+            ...(payload.trace && Array.isArray(payload.trace) ? { trace: payload.trace as ChatResponse['trace'] } : {}),
+          }
+        } catch {
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (eventName === 'tool_started' || eventName === 'tool_completed' || eventName === 'tool_failed') {
+        if (!data.length) throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        try {
+          const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          if (
+            !payload ||
+            typeof payload !== 'object' ||
+            typeof payload.tool_name !== 'string' ||
+            typeof payload.tool_call_id !== 'string'
+          ) {
+            throw new Error(`invalid ${eventName}`)
+          }
+          if (eventName === 'tool_completed' && typeof payload.summary !== 'string') {
+            throw new Error('invalid tool_completed')
+          }
+          if (eventName === 'tool_failed' && typeof payload.error !== 'string') {
+            throw new Error('invalid tool_failed')
+          }
+          callbacks?.onEvent?.(eventName, payload)
+        } catch {
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (eventName === 'message_start') {
+        if (!data.length) throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        try {
+          const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          if (!payload || typeof payload.conversation_id !== 'string') {
+            throw new Error('invalid message_start')
+          }
+          callbacks?.onEvent?.(eventName, payload)
+        } catch {
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (eventName === 'stream_error') {
+        if (!data.length) throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        try {
+          const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          if (!payload || typeof payload.error !== 'string') {
+            throw new Error('invalid stream_error')
+          }
+          streamFailed = true
+          streamErrorMessage = payload.error as string
+          callbacks?.onEvent?.(eventName, payload)
+        } catch {
+          throw new ApiError('Twiggy returned an invalid chat stream event.', 502)
+        }
+      } else if (data.length) {
+        try {
+          const optionalPayload = JSON.parse(data.join('\n')) as Record<string, unknown>
+          callbacks?.onEvent?.(eventName, optionalPayload)
+        } catch {
+          // Unknown optional events do not invalidate a valid conversation.
         }
       }
     }
     if (done) break
+  }
+  if (streamFailed && !messageCompleteSeen) {
+    throw new ApiError(streamErrorMessage || 'The chat stream failed.', 502)
   }
   if (!result) throw new ApiError('The chat stream ended without a response.', 502)
   return result

@@ -6,6 +6,7 @@ import {
   CircleHelp,
   Clock3,
   Copy,
+  History,
   Leaf,
   LogOut,
   MessageSquarePlus,
@@ -25,6 +26,7 @@ import {
   getCart,
   getConversationHistory,
   getConversationIds,
+  getOrderHistory,
   removeCartItem,
   sendChatStream,
   updateCartItem,
@@ -37,6 +39,7 @@ import {
   type ConversationHistoryMessage,
   type EvalProfile,
   type OrderData,
+  type OrderHistoryEntry,
   type OrderPreview,
   type ToolTrace,
 } from './services/api'
@@ -91,7 +94,11 @@ function extractAgentArtifacts(
       const payload = parseToolContent(entry.content)
       if (typeof toolName === 'string') {
         const result = isRecord(payload) ? payload : {}
-        if (toolName === 'add_to_cart' || toolName === 'place_order') {
+        if (
+          toolName === 'add_to_cart' ||
+          toolName === 'remove_from_cart' ||
+          toolName === 'place_order'
+        ) {
           for (const message of visible) message.preview = undefined
           pendingPreview = undefined
         }
@@ -230,6 +237,12 @@ function toolSummary(toolName: string, payload: unknown) {
   }
   if (toolName === 'view_cart' && typeof record.total_amount === 'number') {
     return `Cart total ₹${record.total_amount}`
+  }
+  if (toolName === 'remove_from_cart' && Array.isArray(record.items)) {
+    return `Cart updated · ${record.items.length} item types`
+  }
+  if (toolName === 'get_order_history' && Array.isArray(record.orders)) {
+    return `Found ${record.orders.length} orders`
   }
   if (toolName === 'preview_order' && typeof record.total_amount === 'number') {
     return `Preview total ₹${record.total_amount}`
@@ -488,6 +501,8 @@ function Sidebar({
   onNew,
   onOpen,
   onLogout,
+  onCart,
+  onOrders,
   onProfile,
 }: {
   profile: EvalProfile | null
@@ -496,6 +511,8 @@ function Sidebar({
   onNew: () => void
   onOpen: (id: string) => void
   onLogout: () => void
+  onCart: () => void
+  onOrders: () => void
   onProfile: () => void
 }) {
   return (
@@ -535,7 +552,13 @@ function Sidebar({
         {profile?.allergens.length ? (
           <div className="allergen-note">Avoiding {profile.allergens.join(', ')}</div>
         ) : null}
-        <button className="logout-button" onClick={onProfile}>
+        <button type="button" className="profile-navigation-button" onClick={onCart}>
+          <ShoppingBag size={16} /> Cart
+        </button>
+        <button type="button" className="profile-navigation-button" onClick={onOrders}>
+          <History size={16} /> Order history
+        </button>
+        <button type="button" className="profile-navigation-button" onClick={onProfile}>
           <UserRound size={16} /> Profile
         </button>
         <button className="logout-button" onClick={onLogout}>
@@ -553,6 +576,7 @@ function CartPanel({
   onPreview,
   onUpdate,
   onRemove,
+  onClear,
 }: {
   cart: Cart | null
   busy: boolean
@@ -560,6 +584,7 @@ function CartPanel({
   onPreview: () => void
   onUpdate: (itemId: string, quantity: number) => void
   onRemove: (itemId: string) => void
+  onClear: () => void
 }) {
   const restaurantName = cart?.items[0]?.restaurant_name
   return (
@@ -624,6 +649,9 @@ function CartPanel({
           <button className="button-primary checkout-button" onClick={onPreview}>
             Preview order <ArrowUp size={16} />
           </button>
+          <button className="text-button clear-cart-button" onClick={onClear} disabled={busy}>
+            Clear cart
+          </button>
           <div className="secure-caption"><ShieldCheck size={14} /> You’ll confirm before placing</div>
         </>
       ) : (
@@ -634,6 +662,105 @@ function CartPanel({
           <button className="text-button" onClick={onPreview}>Ask Genie for ideas</button>
         </div>
       )}
+    </aside>
+  )
+}
+
+function OrderHistoryPanel({
+  orders,
+  limit,
+  hasMore,
+  loading,
+  error,
+  onClose,
+  onRefresh,
+  onLoadMore,
+  onTrack,
+}: {
+  orders: OrderHistoryEntry[]
+  limit: number
+  hasMore: boolean
+  loading: boolean
+  error: string
+  onClose: () => void
+  onRefresh: () => void
+  onLoadMore: () => void
+  onTrack: (orderId: string) => void
+}) {
+  return (
+    <aside className="cart-sidebar order-history-panel" aria-label="Order history">
+      <div className="cart-header">
+        <div>
+          <span className="eyebrow">YOUR ORDERS</span>
+          <h2>Order history</h2>
+        </div>
+        <div className="history-panel-actions">
+          <button className="icon-button" onClick={onRefresh} aria-label="Refresh order history">
+            <ArrowDown size={17} />
+          </button>
+          <button className="icon-button history-close" onClick={onClose} aria-label="Close order history">
+            <X size={17} />
+          </button>
+        </div>
+      </div>
+      {error && (
+        <div className="history-error" role="alert">
+          <span>{error}</span>
+          <button className="text-button" onClick={onRefresh}>Retry</button>
+        </div>
+      )}
+      {loading && orders.length === 0 ? (
+        <div className="cart-loading" aria-label="Loading order history">
+          <div className="skeleton skeleton-card" />
+          <div className="skeleton skeleton-card" />
+        </div>
+      ) : orders.length ? (
+        <>
+          <div className="history-order-list">
+            {orders.map((order) => (
+              <article className="history-order-card" key={order.id}>
+                <div className="history-order-heading">
+                  <div>
+                    <strong>{order.restaurant_name}</strong>
+                    <span>Order #{order.short_id}</span>
+                  </div>
+                  <span className={`history-status ${order.status.toLowerCase()}`}>
+                    {order.status.replaceAll('_', ' ')}
+                  </span>
+                </div>
+                <p className="history-order-items">
+                  {order.items.map((item) => `${item.quantity} × ${item.dish_name}`).join(' · ')}
+                </p>
+                <div className="history-order-meta">
+                  <span>{new Date(order.created_at).toLocaleString()}</span>
+                  <strong>₹{order.total_amount}</strong>
+                </div>
+                {order.eta_minutes != null && (
+                  <p className="history-order-eta">Estimated delivery: about {order.eta_minutes} min</p>
+                )}
+                <button
+                  type="button"
+                  className="text-button history-track-button"
+                  onClick={() => onTrack(order.id)}
+                >
+                  Track order
+                </button>
+              </article>
+            ))}
+          </div>
+          {hasMore && (
+            <button type="button" className="button-primary history-more-button" onClick={onLoadMore} disabled={loading}>
+              {loading ? 'Loading…' : `Load more (showing ${orders.length} of at least ${limit + 1})`}
+            </button>
+          )}
+        </>
+      ) : !error ? (
+        <div className="empty-cart order-history-empty">
+          <div className="empty-cart-illustration"><History size={24} /></div>
+          <strong>No previous orders yet</strong>
+          <p>Your completed and current orders will appear here.</p>
+        </div>
+      ) : null}
     </aside>
   )
 }
@@ -760,13 +887,30 @@ function OrderCard({ order, onTrack, onCancel }: { order: OrderData; onTrack: ()
   )
 }
 
-function MessageBubble({ message, onConfirm, onRefreshPreview, onTrack, onCancel, busy }: {
+function toolDisplayName(name: string) {
+  const names: Record<string, string> = {
+    search_restaurants: 'Searching restaurants',
+    get_menu: 'Checking the menu',
+    add_to_cart: 'Updating your cart',
+    remove_from_cart: 'Updating your cart',
+    view_cart: 'Checking your cart',
+    preview_order: 'Preparing order preview',
+    place_order: 'Placing your order',
+    track_order: 'Tracking your order',
+    get_order_history: 'Finding previous orders',
+    cancel_order: 'Processing cancellation',
+  }
+  return names[name] || name.replaceAll('_', ' ')
+}
+
+function MessageBubble({ message, onConfirm, onRefreshPreview, onTrack, onCancel, busy, streaming }: {
   message: VisibleMessage
   onConfirm: (large: boolean) => void
   onRefreshPreview: () => void
   onTrack: () => void
   onCancel: () => void
   busy: boolean
+  streaming: boolean
 }) {
   return (
     <article className={`message-row ${message.role}`}>
@@ -775,16 +919,33 @@ function MessageBubble({ message, onConfirm, onRefreshPreview, onTrack, onCancel
       )}
       <div className="message-content">
         <div className="message-author">{message.role === 'assistant' ? 'Genie' : 'You'}</div>
-        <div className={`message-bubble ${message.role}`}>{message.content}</div>
+        <div className={`message-bubble ${message.role}`}>
+          {message.content}
+          {streaming && message.role === 'assistant' ? <span className="streaming-cursor" aria-label="Generating response" /> : null}
+        </div>
         {message.traces?.length ? (
-          <div className="tool-traces" aria-label="Tool execution trace">
-            {message.traces.map((trace) => (
-              <div className={`tool-trace ${trace.status}`} key={trace.id}>
-                <span className="trace-check">{trace.status === 'success' ? <Check size={11} /> : <X size={11} />}</span>
-                <span><strong>{trace.name.replaceAll('_', ' ')}</strong> · {trace.summary}</span>
-              </div>
-            ))}
-          </div>
+          <details className="tool-activity" aria-label="Tool execution trace">
+            <summary>
+              <span className="tool-activity-title">
+                {message.traces.some((trace) => trace.status === 'running')
+                  ? 'Working'
+                  : message.traces.some((trace) => trace.status === 'error')
+                    ? 'Some steps need attention'
+                    : 'Completed'}
+              </span>
+              <span className="tool-activity-count">{message.traces.length} step{message.traces.length === 1 ? '' : 's'}</span>
+            </summary>
+            <div className="tool-traces">
+              {message.traces.map((trace) => (
+                <div className={`tool-trace ${trace.status}`} key={trace.id}>
+                  <span className="trace-check">
+                    {trace.status === 'running' ? <span className="tool-spinner" /> : trace.status === 'success' ? <Check size={11} /> : <X size={11} />}
+                  </span>
+                  <span><strong>{toolDisplayName(trace.name)}</strong></span>
+                </div>
+              ))}
+            </div>
+          </details>
         ) : null}
         {message.preview && (
           <PreviewCard preview={message.preview} onConfirm={onConfirm} onRefresh={onRefreshPreview} busy={busy} />
@@ -914,17 +1075,24 @@ function App() {
   const [draft, setDraft] = useState('')
   const [cart, setCart] = useState<Cart | null>(null)
   const [cartBusy, setCartBusy] = useState(false)
+  const [orders, setOrders] = useState<OrderHistoryEntry[]>([])
+  const [ordersLimit, setOrdersLimit] = useState(10)
+  const [ordersHasMore, setOrdersHasMore] = useState(false)
+  const [ordersBusy, setOrdersBusy] = useState(false)
+  const [ordersError, setOrdersError] = useState('')
   const [sending, setSending] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [error, setError] = useState('')
   const [retryMessage, setRetryMessage] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false)
+  const [ordersDrawerOpen, setOrdersDrawerOpen] = useState(false)
   const [accountProfile, setAccountProfile] = useState<AccountProfile | null>(null)
   const [profileOpen, setProfileOpen] = useState(false)
   const [profileBusy, setProfileBusy] = useState(false)
   const [profileMessage, setProfileMessage] = useState('')
   const [profileError, setProfileError] = useState('')
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const conversationScrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -961,6 +1129,26 @@ function App() {
     }
   }
 
+  async function refreshOrderHistory(limit = ordersLimit) {
+    if (!session) return
+    setOrdersBusy(true)
+    setOrdersError('')
+    try {
+      const history = await getOrderHistory(session.token, { limit })
+      setOrders(history.orders)
+      setOrdersLimit(history.limit)
+      setOrdersHasMore(history.has_more)
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) {
+        handleApiError(caught)
+      } else {
+        setOrdersError(caught instanceof Error ? caught.message : 'Could not load order history.')
+      }
+    } finally {
+      setOrdersBusy(false)
+    }
+  }
+
   function handleApiError(caught: unknown) {
     if (caught instanceof ApiError && caught.status === 401) {
       logout()
@@ -978,6 +1166,8 @@ function App() {
     setMessages([])
     setConversations([])
     setCart(null)
+    setOrders([])
+    setOrdersDrawerOpen(false)
   }
 
   function newConversation() {
@@ -1016,27 +1206,83 @@ function App() {
       ...current,
       { id: temporaryId, role: 'user', content: message },
     ])
+    const assistantId = `assistant-stream-${Date.now()}`
+    setStreamingMessageId(assistantId)
+    setMessages((current) => [
+      ...current,
+      { id: assistantId, role: 'assistant', content: '' },
+    ])
     try {
-      const result = await sendChatStream(session.token, message, conversationId)
+      const result = await sendChatStream(
+        session.token,
+        message,
+        conversationId,
+        {
+          onTextDelta: (text) => {
+            setMessages((current) => current.map((entry) =>
+              entry.id === assistantId
+                ? { ...entry, content: `${entry.content}${text}` }
+                : entry
+            ))
+          },
+          onEvent: (eventName, data) => {
+            if (eventName === 'tool_started' || eventName === 'tool_completed' || eventName === 'tool_failed') {
+              const toolName = String(data.tool_name || 'tool')
+              const callId = String(data.tool_call_id || toolName)
+              const status = eventName === 'tool_started'
+                ? 'running'
+                : eventName === 'tool_completed'
+                  ? 'success'
+                  : 'error'
+              setMessages((current) => current.map((entry) => {
+                if (entry.id !== assistantId) return entry
+                const traces = [...(entry.traces || [])]
+                const index = traces.findIndex((trace) => trace.id === callId)
+                const trace = {
+                  id: callId,
+                  name: toolName,
+                  status: status as 'running' | 'success' | 'error',
+                  summary: eventName === 'tool_completed'
+                    ? String(data.summary || 'Completed')
+                    : eventName === 'tool_failed'
+                      ? String(data.error || 'Failed')
+                      : String(data.description || 'Running'),
+                }
+                if (index >= 0) traces[index] = trace
+                else traces.push(trace)
+                return { ...entry, traces }
+              }))
+              if (eventName === 'tool_completed') {
+                if (toolName === 'add_to_cart' || toolName === 'remove_from_cart') {
+                  void refreshCart(session.token)
+                  setMessages((current) => current.map((entry) => ({ ...entry, preview: undefined })))
+                }
+                if (
+                  ordersDrawerOpen &&
+                  (toolName === 'get_order_history' || toolName === 'track_order' || toolName === 'cancel_order')
+                ) {
+                  void refreshOrderHistory()
+                }
+              }
+            }
+          },
+        },
+      )
       setConversationId(result.conversation_id)
       setConversations((current) => {
         const next = [result.conversation_id, ...current.filter((id) => id !== result.conversation_id)]
         sessionStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(next))
         return next
       })
-      if (result.trace) {
-        setMessages((current) => [
-          ...current,
-          {
-            id: `assistant-${Date.now()}`,
-            role: 'assistant',
-            content: result.response,
-            traces: result.trace,
-          },
-        ])
-      } else {
+      if (!result.trace) {
         const history = await getConversationHistory(session.token, result.conversation_id)
         setMessages(extractAgentArtifacts(history.messages))
+      } else {
+        setMessages((current) => current.map((entry) =>
+          entry.id === assistantId
+            ? { ...entry, content: result.response, traces: result.trace }
+            : entry
+        ))
       }
       await refreshCart(session.token)
     } catch (caught) {
@@ -1045,6 +1291,7 @@ function App() {
       handleApiError(caught)
     } finally {
       setSending(false)
+      setStreamingMessageId(null)
     }
   }
 
@@ -1070,6 +1317,13 @@ function App() {
     }
   }
 
+  function openOrderHistory() {
+    setDrawerOpen(false)
+    setCartDrawerOpen(false)
+    setOrdersDrawerOpen(true)
+    void refreshOrderHistory(orders.length ? ordersLimit : 10)
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -1082,9 +1336,9 @@ function App() {
   return (
     <main className="app-shell min-h-screen bg-stone-50 text-slate-800">
       <button
-        className={`mobile-scrim ${drawerOpen || cartDrawerOpen ? 'visible' : ''}`}
+        className={`mobile-scrim ${drawerOpen || cartDrawerOpen || ordersDrawerOpen ? 'visible' : ''}`}
         aria-label="Close navigation or cart panel"
-        onClick={() => { setDrawerOpen(false); setCartDrawerOpen(false) }}
+        onClick={() => { setDrawerOpen(false); setCartDrawerOpen(false); setOrdersDrawerOpen(false) }}
       />
       <div className={`sidebar-wrap ${drawerOpen ? 'open' : ''}`}>
         <Sidebar
@@ -1094,7 +1348,14 @@ function App() {
           onNew={newConversation}
           onOpen={(id) => void openConversation(id)}
           onLogout={logout}
+          onCart={() => {
+            setDrawerOpen(false)
+            setOrdersDrawerOpen(false)
+            setCartDrawerOpen(true)
+          }}
+          onOrders={openOrderHistory}
           onProfile={() => {
+            setOrdersDrawerOpen(false)
             setProfileMessage('')
             setProfileError('')
             setProfileOpen(true)
@@ -1166,6 +1427,7 @@ function App() {
                   key={message.id}
                   message={message}
                   busy={sending}
+                  streaming={message.id === streamingMessageId}
                   onConfirm={(large) => {
                     void submitMessage(large ? 'Confirm large order.' : 'Yes, confirm.')
                   }}
@@ -1251,6 +1513,29 @@ function App() {
           }}
           onUpdate={(id, quantity) => void changeQuantity(id, quantity)}
           onRemove={(id) => void deleteItem(id)}
+          onClear={() => {
+            setCartDrawerOpen(false)
+            void submitMessage('Clear my cart.')
+          }}
+        />
+      </div>
+      <div className={`order-history-drawer ${ordersDrawerOpen ? 'open' : ''}`}>
+        <OrderHistoryPanel
+          orders={orders}
+          limit={ordersLimit}
+          hasMore={ordersHasMore}
+          loading={ordersBusy}
+          error={ordersError}
+          onClose={() => setOrdersDrawerOpen(false)}
+          onRefresh={() => void refreshOrderHistory()}
+          onLoadMore={() => {
+            const nextLimit = Math.min(50, ordersLimit + 10)
+            if (nextLimit > ordersLimit) void refreshOrderHistory(nextLimit)
+          }}
+          onTrack={(orderId) => {
+            setOrdersDrawerOpen(false)
+            void submitMessage(`Track order ${orderId}.`)
+          }}
         />
       </div>
     </main>

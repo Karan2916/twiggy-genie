@@ -1,5 +1,6 @@
 import uuid
-from datetime import UTC, datetime, timedelta
+import re
+from datetime import UTC, date, datetime, time, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +20,8 @@ from twiggy.models import (
 )
 from twiggy.schemas.commerce import (
     CartItemResponse,
+    OrderHistoryItem,
+    OrderHistoryResponse,
     OrderPreviewResponse,
     OrderResponse,
     PlaceOrderRequest,
@@ -37,6 +40,7 @@ _ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
     OrderStatus.DELIVERED: set(),
     OrderStatus.CANCELLED: set(),
 }
+_INDIA_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 
 def _is_duplicate_confirmation(exc: IntegrityError) -> bool:
@@ -354,15 +358,115 @@ def get_order(session: Session, user: User, order_id: uuid.UUID) -> OrderRespons
     return _order_response(session, order)
 
 
+def _short_order_id(order_id: uuid.UUID) -> str:
+    return order_id.hex[:8]
+
+
+def get_order_history(
+    session: Session,
+    user: User,
+    *,
+    limit: int = 10,
+    status: OrderStatus | str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> OrderHistoryResponse:
+    if limit < 1 or limit > 50:
+        raise CommerceError(422, "limit must be between 1 and 50.")
+    if status is not None:
+        try:
+            status = status if isinstance(status, OrderStatus) else OrderStatus(status.upper())
+        except (AttributeError, ValueError) as exc:
+            allowed = ", ".join(member.value for member in OrderStatus)
+            raise CommerceError(422, f"status must be one of: {allowed}.") from exc
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise CommerceError(422, "date_from must be on or before date_to.")
+
+    statement = select(Order).where(Order.user_id == user.id)
+    if status is not None:
+        statement = statement.where(Order.status == status)
+    if date_from is not None:
+        statement = statement.where(
+            Order.created_at
+            >= datetime.combine(
+                date_from, time.min, tzinfo=_INDIA_TIMEZONE
+            ).astimezone(UTC)
+        )
+    if date_to is not None:
+        statement = statement.where(
+            Order.created_at
+            < datetime.combine(
+                date_to + timedelta(days=1),
+                time.min,
+                tzinfo=_INDIA_TIMEZONE,
+            ).astimezone(UTC)
+        )
+
+    rows = list(
+        session.scalars(
+            statement.order_by(Order.created_at.desc(), Order.id.desc()).limit(limit + 1)
+        )
+    )
+    has_more = len(rows) > limit
+    history: list[OrderHistoryItem] = []
+    for order in rows[:limit]:
+        response = _order_response(session, order)
+        history.append(
+            OrderHistoryItem(
+                id=order.id,
+                short_id=_short_order_id(order.id),
+                restaurant_name=response.items[0].restaurant_name,
+                items=response.items,
+                total_amount=order.total_amount,
+                created_at=order.created_at,
+                status=order.status,
+                eta_minutes=(
+                    response.eta_minutes
+                    if order.status
+                    not in {OrderStatus.DELIVERED, OrderStatus.CANCELLED}
+                    else None
+                ),
+            )
+        )
+    return OrderHistoryResponse(orders=history, limit=limit, has_more=has_more)
+
+
 def track_orders(
     session: Session,
     user: User,
     *,
     order_id: uuid.UUID | None = None,
+    display_id: str | None = None,
     latest: bool = False,
 ) -> OrderResponse | TrackLookupResponse:
+    if order_id is not None and display_id is not None:
+        raise CommerceError(422, "Provide order_id or display_id, not both.")
     if order_id is not None:
         return get_order(session, user, order_id)
+    if display_id is not None:
+        short_id = display_id.strip().removeprefix("#").casefold()
+        if not re.fullmatch(r"[0-9a-f]{4,8}", short_id):
+            raise CommerceError(
+                422, "display_id must be a 4-to-8 character hexadecimal short ID."
+            )
+        matches = [
+            order
+            for order in session.scalars(
+                select(Order)
+                .where(Order.user_id == user.id)
+                .order_by(Order.created_at.desc(), Order.id.desc())
+            )
+            if _short_order_id(order.id).startswith(short_id)
+        ]
+        if not matches:
+            raise CommerceError(404, "Order not found.")
+        if len(matches) > 1:
+            return TrackLookupResponse(
+                kind="ambiguous",
+                message="More than one of your orders matches that short ID.",
+                orders=[_order_response(session, order) for order in matches[:5]],
+            )
+        return _order_response(session, matches[0])
 
     orders = list(
         session.scalars(

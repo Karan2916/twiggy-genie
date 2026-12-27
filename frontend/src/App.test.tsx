@@ -7,6 +7,7 @@ import type {
   Cart,
   ConversationHistory,
   OrderData,
+  OrderHistory,
   OrderPreview,
 } from './services/api'
 
@@ -19,6 +20,7 @@ vi.mock('./services/api', async () => {
     getAccountProfile: vi.fn(),
     updateAccountProfile: vi.fn(),
     getConversationHistory: vi.fn(),
+    getOrderHistory: vi.fn(),
     removeCartItem: vi.fn(),
     sendChatStream: vi.fn(),
     updateCartItem: vi.fn(),
@@ -30,6 +32,7 @@ import {
   getAccountProfile,
   getCart,
   getConversationHistory,
+  getOrderHistory,
   removeCartItem,
   sendChatStream,
   updateCartItem,
@@ -41,6 +44,7 @@ const mockedGetCart = vi.mocked(getCart)
 const mockedGetAccountProfile = vi.mocked(getAccountProfile)
 const mockedUpdateAccountProfile = vi.mocked(updateAccountProfile)
 const mockedGetHistory = vi.mocked(getConversationHistory)
+const mockedGetOrderHistory = vi.mocked(getOrderHistory)
 const mockedRemoveItem = vi.mocked(removeCartItem)
 const mockedSendChat = vi.mocked(sendChatStream)
 const mockedUpdateItem = vi.mocked(updateCartItem)
@@ -80,6 +84,21 @@ const order: OrderData = {
   items: cart.items,
 }
 
+const orderHistory: OrderHistory = {
+  orders: [{
+    id: '12345678-aaaa-bbbb-cccc-123456789abc',
+    short_id: '12345678',
+    restaurant_name: 'Green Leaf Kitchen',
+    items: cart.items,
+    total_amount: 180,
+    created_at: '2026-12-27T10:30:00Z',
+    status: 'PLACED',
+    eta_minutes: 35,
+  }],
+  limit: 10,
+  has_more: true,
+}
+
 function history(
   messages: ConversationHistory['messages'],
 ): ConversationHistory {
@@ -113,6 +132,7 @@ function startWithSession() {
     }),
   )
   mockedGetCart.mockResolvedValue(cart)
+  mockedGetOrderHistory.mockResolvedValue({ ...orderHistory, orders: [] })
 }
 
 beforeEach(() => {
@@ -203,6 +223,50 @@ describe('Twiggy Genie frontend', () => {
     expect(await screen.findByText('Profile updated successfully.')).toBeInTheDocument()
   })
 
+  it('keeps profile navigation clickable during active streaming', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedUpdateAccountProfile.mockResolvedValue({
+      id: 'user-1',
+      name: 'Test Diner',
+      email: 'diner@example.com',
+      address: 'Updated while streaming',
+      diet: 'jain',
+      allergens: ['dairy'],
+      default_budget: 650,
+    })
+    mockedSendChat.mockImplementation(
+      () => new Promise(() => undefined),
+    )
+    render(<App />)
+
+    await user.type(screen.getByRole('textbox', { name: 'Message Genie' }), 'Find restaurants')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(screen.getByRole('button', { name: 'Profile' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Profile' }))
+    expect(await screen.findByRole('dialog', { name: 'Profile' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit Profile' }))
+    const address = screen.getByLabelText('Address')
+    await user.clear(address)
+    await user.type(address, 'Updated while streaming')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Profile updated successfully.')).toBeInTheDocument()
+  })
+
+  it('keeps mobile navigation and profile accessible', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    window.innerWidth = 390
+    render(<App />)
+
+    const openMenu = document.querySelector<HTMLButtonElement>('.mobile-menu')
+    expect(openMenu).not.toBeNull()
+    await user.click(openMenu!)
+    expect(screen.getByRole('button', { name: 'Profile' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Profile' }))
+    expect(await screen.findByRole('dialog', { name: 'Profile' })).toBeInTheDocument()
+  })
+
   it('returns to the session screen when the backend rejects an expired token', async () => {
     startWithSession()
     mockedGetCart.mockRejectedValue(new ApiError('Token expired', 401))
@@ -231,8 +295,13 @@ describe('Twiggy Genie frontend', () => {
     await user.click(screen.getByRole('button', { name: 'Send message' }))
 
     expect(await screen.findByText('Here are vegetarian options.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Tool execution trace')).toHaveTextContent('search restaurants')
-    expect(mockedSendChat).toHaveBeenCalledWith('test-token', 'Find vegetarian restaurants', null)
+    expect(screen.getByLabelText('Tool execution trace')).toHaveTextContent('Searching restaurants')
+    expect(mockedSendChat).toHaveBeenCalledWith(
+      'test-token',
+      'Find vegetarian restaurants',
+      null,
+      expect.any(Object),
+    )
     expect(mockedGetCart).toHaveBeenCalledTimes(2)
   })
 
@@ -272,6 +341,110 @@ describe('Twiggy Genie frontend', () => {
     expect(await screen.findByText('Your cart is taking a little break')).toBeInTheDocument()
   })
 
+  it('clears the cart through the agent request', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedSendChat.mockResolvedValue({
+      conversation_id: 'conversation-1',
+      response: 'Your cart was cleared.',
+      trace: [],
+    })
+    render(<App />)
+
+    await screen.findByText('Masala dosa')
+    await user.click(screen.getByRole('button', { name: 'Clear cart' }))
+    await waitFor(() => expect(mockedSendChat).toHaveBeenCalledWith(
+      'test-token',
+      'Clear my cart.',
+      null,
+      expect.any(Object),
+    ))
+  })
+
+  it('refreshes the live cart as soon as the removal tool completes', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedSendChat.mockImplementation(async (_token, _message, _conversation, callbacks) => {
+      callbacks?.onEvent?.('tool_completed', {
+        tool_name: 'remove_from_cart',
+        tool_call_id: 'remove-call-1',
+        summary: 'Cart updated',
+      })
+      return {
+        conversation_id: 'conversation-1',
+        response: 'The cart has been updated.',
+        trace: [],
+      }
+    })
+    render(<App />)
+    await user.type(screen.getByRole('textbox', { name: 'Message Genie' }), 'Remove dosa')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+
+    await waitFor(() => expect(mockedGetCart).toHaveBeenCalledTimes(3))
+  })
+
+  it('loads order history, shows its details and tracks with the underlying order ID', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedGetOrderHistory.mockResolvedValue(orderHistory)
+    mockedSendChat.mockResolvedValue({
+      conversation_id: 'conversation-1',
+      response: 'Your order is currently placed.',
+      trace: [],
+    })
+    render(<App />)
+
+    await user.click(screen.getByRole('button', { name: 'Order history' }))
+    const historyPanel = await screen.findByRole('complementary', { name: 'Order history' })
+    expect(within(historyPanel).getByText('Green Leaf Kitchen')).toBeInTheDocument()
+    expect(within(historyPanel).getByText('Order #12345678')).toBeInTheDocument()
+    expect(within(historyPanel).getByText('Estimated delivery: about 35 min')).toBeInTheDocument()
+    expect(mockedGetOrderHistory).toHaveBeenCalledWith('test-token', { limit: 10 })
+
+    await user.click(within(historyPanel).getByRole('button', { name: 'Track order' }))
+    await waitFor(() => expect(mockedSendChat).toHaveBeenCalledWith(
+      'test-token',
+      'Track order 12345678-aaaa-bbbb-cccc-123456789abc.',
+      null,
+      expect.any(Object),
+    ))
+  })
+
+  it('supports loading more order history and displays the empty state', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedGetOrderHistory
+      .mockResolvedValueOnce(orderHistory)
+      .mockResolvedValueOnce({ ...orderHistory, limit: 20, has_more: false })
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: 'Order history' }))
+    await user.click(await screen.findByRole('button', { name: /Load more/ }))
+    await waitFor(() => expect(mockedGetOrderHistory).toHaveBeenLastCalledWith(
+      'test-token',
+      { limit: 20 },
+    ))
+
+    mockedGetOrderHistory.mockResolvedValueOnce({
+      orders: [],
+      limit: 10,
+      has_more: false,
+    })
+    await user.click(screen.getByRole('button', { name: 'Close order history' }))
+    await user.click(screen.getByRole('button', { name: 'Order history' }))
+    expect(await screen.findByText('No previous orders yet')).toBeInTheDocument()
+  })
+
+  it('shows order history errors with a retry action', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    mockedGetOrderHistory.mockRejectedValueOnce(new Error('History unavailable'))
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: 'Order history' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('History unavailable')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
   it('requires a separate confirmation turn after preview and then displays order tracking', async () => {
     const user = userEvent.setup()
     startWithSession()
@@ -303,7 +476,12 @@ describe('Twiggy Genie frontend', () => {
 
     await user.click(within(previewCard).getByRole('button', { name: 'Yes, place this order' }))
     expect(await screen.findByText('Your order is placed.')).toBeInTheDocument()
-    expect(mockedSendChat).toHaveBeenLastCalledWith('test-token', 'Yes, confirm.', 'conversation-1')
+    expect(mockedSendChat).toHaveBeenLastCalledWith(
+      'test-token',
+      'Yes, confirm.',
+      'conversation-1',
+      expect.any(Object),
+    )
     expect(screen.queryByRole('region', { name: 'Order preview' })).not.toBeInTheDocument()
     const orderCard = screen.getByRole('region', { name: 'Order status' })
     expect(within(orderCard).getByText('Green Leaf Kitchen')).toBeInTheDocument()
@@ -334,8 +512,14 @@ describe('Twiggy Genie frontend', () => {
       'test-token',
       'Please preview my current cart.',
       'conversation-1',
+      expect.any(Object),
     )
-    expect(mockedSendChat).not.toHaveBeenCalledWith('test-token', 'Yes, confirm.', 'conversation-1')
+    expect(mockedSendChat).not.toHaveBeenCalledWith(
+      'test-token',
+      'Yes, confirm.',
+      'conversation-1',
+      expect.any(Object),
+    )
   })
 
   it('shows loading feedback and offers to retry a failed chat turn', async () => {

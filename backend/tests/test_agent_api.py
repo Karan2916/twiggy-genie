@@ -1,8 +1,9 @@
 import asyncio
+import copy
 import json
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx2
@@ -11,11 +12,12 @@ from sqlalchemy import func, select
 
 from twiggy.agent.mcp_client import MCPClientFactory
 from twiggy.agent.provider import LLMProviderError, LLMResponse, ToolCall
-from twiggy.agent.service import _is_explicit_confirmation
+from twiggy.agent.service import _apply_request_context, _is_explicit_confirmation
 from twiggy.api.routes.chat import get_chat_provider, get_mcp_client_factory
 from twiggy.config import Settings, get_settings
 from twiggy.models import (
     Conversation,
+    ConversationMessage,
     Order,
     OrderConfirmation,
     Restaurant,
@@ -60,6 +62,217 @@ def _tool_call(name: str, arguments: dict, call_id: str | None = None) -> LLMRes
 )
 def test_explicit_confirmation_detection(message: str, expected: bool) -> None:
     assert _is_explicit_confirmation(message) is expected
+
+
+def test_azure_stream_parser_normal_text_and_tool_deltas() -> None:
+    from twiggy.agent.provider import OpenAICompatibleProvider
+
+    text_chunks, done = OpenAICompatibleProvider._parse_stream_data(
+        '{"choices":[{"delta":{"content":"Hello"}}]}'
+    )
+    assert done is False
+    assert [chunk.content for chunk in text_chunks] == ["Hello"]
+
+    tool_chunks, done = OpenAICompatibleProvider._parse_stream_data(
+        '{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",'
+        '"function":{"name":"view_cart","arguments":"{\\""}}]}}]}'
+    )
+    assert done is False
+    assert len(tool_chunks) == 1
+    assert tool_chunks[0].tool_call_index == 0
+    assert tool_chunks[0].tool_call_id == "call_1"
+    assert tool_chunks[0].tool_name == "view_cart"
+    assert tool_chunks[0].tool_arguments == '{"'
+
+
+def test_azure_stream_parser_empty_usage_and_done_events() -> None:
+    from twiggy.agent.provider import OpenAICompatibleProvider
+
+    assert OpenAICompatibleProvider._parse_stream_data(
+        '{"choices":[],"usage":null}'
+    ) == ([], False)
+    assert OpenAICompatibleProvider._parse_stream_data(
+        '{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}'
+    ) == ([], False)
+    assert OpenAICompatibleProvider._parse_stream_data(
+        '{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}'
+    ) == ([], False)
+    assert OpenAICompatibleProvider._parse_stream_data("[DONE]") == ([], True)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "{malformed",
+        "[]",
+        "{}",
+        '{"choices":{}}',
+        '{"choices":[{"delta":"not-an-object"}]}',
+        '{"choices":[{"delta":{"tool_calls":"not-a-list"}}]}',
+    ],
+)
+def test_azure_stream_parser_rejects_malformed_or_unexpected_chunks(data: str) -> None:
+    from twiggy.agent.provider import LLMProviderError, OpenAICompatibleProvider
+
+    with pytest.raises(LLMProviderError):
+        OpenAICompatibleProvider._parse_stream_data(data)
+
+
+def test_stream_http_400_reports_only_sanitized_provider_diagnostics(
+    monkeypatch, caplog
+) -> None:
+    from twiggy.agent import provider as provider_module
+    from twiggy.agent.provider import OpenAICompatibleProvider
+
+    raw_argument = '{"confirmation_id":"confirm-sensitive-123"}'
+    provider_body = {
+        "error": {
+            "code": "invalid_request_error",
+            "message": (
+                "Invalid parameter 'tool_calls' for user@example.com; "
+                f"received value {raw_argument}; token sk-live-secret"
+            ),
+        }
+    }
+
+    def handle_request(_request):
+        return httpx2.Response(400, json=provider_body)
+
+    original_client = provider_module.httpx2.AsyncClient
+    transport = httpx2.MockTransport(handle_request)
+    monkeypatch.setattr(
+        provider_module.httpx2,
+        "AsyncClient",
+        lambda **kwargs: original_client(transport=transport, **kwargs),
+    )
+    settings = Settings(
+        _env_file=None,
+        llm_api_key="sk-live-secret",
+        llm_model="gpt-4.1",
+        llm_base_url="https://provider.example/v1",
+    )
+    provider = OpenAICompatibleProvider(settings)
+    messages = [
+        {"role": "user", "content": "Track my private order user@example.com."},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call-private",
+                    "type": "function",
+                    "function": {
+                        "name": "place_order",
+                        "arguments": raw_argument,
+                    },
+                }
+            ],
+        },
+    ]
+
+    async def consume_stream() -> None:
+        async for _ in provider.stream_complete(messages, []):
+            pass
+
+    with pytest.raises(LLMProviderError, match="HTTP 400"):
+        asyncio.run(consume_stream())
+
+    diagnostic_log = caplog.text
+    assert "invalid_request_error" in diagnostic_log
+    assert "Invalid parameter" in diagnostic_log
+    assert "user@example.com" not in diagnostic_log
+    assert "confirm-sensitive-123" not in diagnostic_log
+    assert "sk-live-secret" not in diagnostic_log
+    assert "user@example.com" not in str(caplog.records[-1].args)
+    assert "confirm-sensitive-123" not in str(caplog.records[-1].args)
+
+
+def test_streamed_tool_fragments_accumulate_by_index_and_id() -> None:
+    from twiggy.agent.provider import StreamChunk
+    from twiggy.agent.service import _accumulate_stream_chunk
+
+    accumulated: dict[int, dict] = {}
+    id_to_index: dict[str, int] = {}
+    for chunk in (
+        StreamChunk(tool_call_index=0, tool_call_id="call-a", tool_name="view_cart", tool_arguments=""),
+        StreamChunk(tool_call_index=1, tool_call_id="call-b", tool_name="track_order", tool_arguments='{"order_'),
+        StreamChunk(tool_call_index=0, tool_call_id="call-a", tool_arguments=""),
+        StreamChunk(tool_call_index=1, tool_call_id="call-b", tool_arguments='id":"abc"}'),
+    ):
+        _accumulate_stream_chunk(accumulated, id_to_index, chunk)
+
+    assert accumulated[0]["id"] == "call-a"
+    assert accumulated[0]["name"] == "view_cart"
+    assert accumulated[1]["id"] == "call-b"
+    assert accumulated[1]["arguments"] == '{"order_id":"abc"}'
+
+
+def test_streamed_tool_fragments_can_be_identified_by_id_without_index() -> None:
+    from twiggy.agent.provider import StreamChunk
+    from twiggy.agent.service import _accumulate_stream_chunk
+
+    accumulated: dict[int, dict] = {}
+    id_to_index: dict[str, int] = {}
+    _accumulate_stream_chunk(
+        accumulated,
+        id_to_index,
+        StreamChunk(tool_call_id="call-a", tool_name="view_cart", tool_arguments=""),
+    )
+    _accumulate_stream_chunk(
+        accumulated,
+        id_to_index,
+        StreamChunk(tool_call_id="call-a", tool_arguments="{}"),
+    )
+
+    assert accumulated[0]["id"] == "call-a"
+    assert accumulated[0]["name"] == "view_cart"
+    assert accumulated[0]["arguments"] == "{}"
+
+
+def test_mcp_execution_is_cancelled_once_on_disconnect() -> None:
+    from twiggy.agent.service import _execute_mcp_tool
+
+    class CancellingMCP:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def call_tool(self, name, arguments):
+            self.calls += 1
+            await asyncio.sleep(10)
+
+    async def exercise() -> None:
+        mcp = CancellingMCP()
+        task = asyncio.create_task(_execute_mcp_tool(mcp, "place_order", {}, 30))
+        await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert mcp.calls == 1
+
+    asyncio.run(exercise())
+
+
+def test_stream_llm_failure_does_not_expose_secret(commerce_client) -> None:
+    token = _token(commerce_client)
+
+    class FailingStreamingProvider(ScriptedProvider):
+        async def stream_complete(self, messages, tools):
+            from twiggy.agent.provider import LLMProviderError
+
+            raise LLMProviderError("private-provider-secret")
+            yield
+
+    _configure_chat(commerce_client, FailingStreamingProvider([]))
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "Hello."},
+    )
+
+    assert response.status_code == 200
+    assert "event: stream_error" in response.text
+    assert "private-provider-secret" not in response.text
 
 
 def test_successful_track_response_is_not_rewritten_as_failed_placement(
@@ -633,6 +846,207 @@ def test_chat_stream_emits_message_and_done_sse_events(commerce_client) -> None:
     assert "event: done\ndata: [DONE]" in response.text
 
 
+def test_chat_stream_emits_incremental_text_deltas(commerce_client) -> None:
+    token = _token(commerce_client)
+
+    class StreamingProvider(ScriptedProvider):
+        async def stream_complete(self, messages, tools):
+            from twiggy.agent.provider import StreamChunk
+
+            for text in ("Hello", " ", "from", " ", "Twiggy"):
+                yield StreamChunk(content=text)
+
+    _configure_chat(commerce_client, StreamingProvider([]))
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "Hello."},
+    )
+
+    assert response.status_code == 200
+    assert "event: text_delta" in response.text
+    assert '"text": "Hello"' in response.text
+    assert "event: message_complete" in response.text
+
+
+def test_chat_stream_realistic_event_sequence_legacy_and_done(commerce_client) -> None:
+    token = _token(commerce_client)
+    _configure_chat(
+        commerce_client,
+        ScriptedProvider([LLMResponse("Final answer.", [])]),
+    )
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "Hello."},
+    )
+
+    assert response.status_code == 200
+    assert "event: message_start" in response.text
+    assert "event: text_delta" in response.text
+    assert "event: message_complete" in response.text
+    assert response.text.count("event: message_complete") == 1
+    assert "event: message" in response.text
+    assert "event: done\ndata: [DONE]" in response.text
+
+
+def test_stream_malformed_tool_arguments_are_failed_without_mcp_execution(commerce_client) -> None:
+    token = _token(commerce_client)
+
+    class MalformedToolProvider(ScriptedProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.messages_seen = []
+
+        async def stream_complete(self, messages, tools):
+            from twiggy.agent.provider import StreamChunk
+
+            self.messages_seen.append(copy.deepcopy(messages))
+            if len(self.messages_seen) > 1:
+                yield StreamChunk(content="The tool request was invalid.")
+                return
+            yield StreamChunk(
+                tool_call_index=0,
+                tool_call_id="call-malformed",
+                tool_name="view_cart",
+                tool_arguments='{"',
+            )
+
+    provider = MalformedToolProvider()
+    _configure_chat(commerce_client, provider)
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "View my cart."},
+    )
+
+    assert response.status_code == 200
+    assert "event: tool_failed" in response.text
+    assert "did not match valid JSON" in response.text
+    assert "event: tool_completed" not in response.text
+    followup_call = next(
+        message
+        for message in provider.messages_seen[1]
+        if message.get("role") == "assistant" and "tool_calls" in message
+    )
+    assert followup_call["tool_calls"][0]["function"]["arguments"] == "{}"
+
+
+def test_stream_tool_messages_follow_openai_protocol_in_current_and_later_turns(
+    commerce_client,
+) -> None:
+    token = _token(commerce_client)
+
+    class ProtocolProvider(ScriptedProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.messages_seen = []
+
+        async def stream_complete(self, messages, tools):
+            from twiggy.agent.provider import StreamChunk
+
+            self.messages_seen.append(copy.deepcopy(messages))
+            if len(self.messages_seen) == 1:
+                yield StreamChunk(
+                    tool_call_index=0,
+                    tool_call_id="call-view-cart",
+                    tool_name="view_cart",
+                    tool_arguments="{}",
+                )
+                return
+            yield StreamChunk(content="The tool call completed.")
+
+    provider = ProtocolProvider()
+    _configure_chat(commerce_client, provider)
+    headers = {"Authorization": f"Bearer {token}"}
+    first = commerce_client.post(
+        "/api/chat/stream",
+        headers=headers,
+        json={"message": "Show my cart."},
+    )
+    assert first.status_code == 200
+    completion = next(
+        frame
+        for frame in first.text.split("\n\n")
+        if frame.startswith("event: message_complete")
+    )
+    conversation_id = json.loads(
+        next(line[6:] for line in completion.splitlines() if line.startswith("data: "))
+    )["conversation_id"]
+    second = commerce_client.post(
+        "/api/chat/stream",
+        headers=headers,
+        json={"message": "Thanks.", "conversation_id": conversation_id},
+    )
+    assert second.status_code == 200
+
+    for messages in (provider.messages_seen[1], provider.messages_seen[2]):
+        assistant_index = next(
+            index
+            for index, message in enumerate(messages)
+            if message.get("role") == "assistant" and "tool_calls" in message
+        )
+        assistant_call = messages[assistant_index]["tool_calls"][0]
+        tool_result = messages[assistant_index + 1]
+        assert tool_result["role"] == "tool"
+        assert assistant_call["id"] == tool_result["tool_call_id"]
+        assert assistant_call["function"]["name"] == tool_result["name"]
+        assert assistant_call["function"]["arguments"] == "{}"
+
+    factory = commerce_client.app.state.test_session_factory
+    with factory() as session:
+        persisted_call = session.scalar(
+            select(ConversationMessage)
+            .where(ConversationMessage.conversation_id == uuid.UUID(conversation_id))
+            .where(ConversationMessage.metadata_json.is_not(None))
+            .where(ConversationMessage.role == "assistant")
+        )
+        assert persisted_call is not None
+        persisted_call.metadata_json = None
+        session.commit()
+
+    third = commerce_client.post(
+        "/api/chat/stream",
+        headers=headers,
+        json={"message": "One more question.", "conversation_id": conversation_id},
+    )
+    assert third.status_code == 200
+    assert not any(
+        message.get("role") == "tool" for message in provider.messages_seen[3]
+    )
+
+
+def test_stream_multiple_sequential_tool_calls(commerce_client) -> None:
+    token = _token(commerce_client)
+
+    class MultipleToolProvider(ScriptedProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.turn = 0
+
+        async def stream_complete(self, messages, tools):
+            from twiggy.agent.provider import StreamChunk
+
+            if self.turn == 0:
+                self.turn += 1
+                yield StreamChunk(tool_call_index=0, tool_call_id="call-view", tool_name="view_cart", tool_arguments="{}")
+                yield StreamChunk(tool_call_index=1, tool_call_id="call-search", tool_name="search_restaurants", tool_arguments='{"city":"Bengaluru"}')
+            else:
+                yield StreamChunk(content="Both tools completed.")
+
+    _configure_chat(commerce_client, MultipleToolProvider())
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "View cart and search restaurants."},
+    )
+
+    assert response.status_code == 200
+    assert response.text.count("event: tool_completed") >= 2
+    assert "event: tool_started" in response.text
+    assert "Both tools completed." in response.text
+
+
 def test_invalid_or_expired_confirmation_cannot_place_order(commerce_client) -> None:
     token = _token(commerce_client)
     provider = ScriptedProvider(
@@ -804,10 +1218,12 @@ def test_mcp_tool_timeout_is_reported_and_recorded(commerce_client) -> None:
                 "search_restaurants",
                 "get_menu",
                 "add_to_cart",
+                "remove_from_cart",
                 "view_cart",
                 "preview_order",
                 "place_order",
                 "track_order",
+                "get_order_history",
                 "cancel_order",
             ]
             return SimpleNamespace(
@@ -851,6 +1267,216 @@ def test_mcp_tool_timeout_is_reported_and_recorded(commerce_client) -> None:
         execution = session.scalar(select(ToolExecution))
         assert execution is not None
         assert execution.status == "timeout"
+
+
+def test_agent_executes_combined_cart_removal_then_addition(commerce_client) -> None:
+    token = _token(commerce_client)
+    headers = {"Authorization": f"Bearer {token}"}
+    added = commerce_client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 2},
+    )
+    assert added.status_code == 201
+    provider = ScriptedProvider(
+        [
+            LLMResponse(
+                None,
+                [
+                    ToolCall(
+                        id="remove-1",
+                        name="remove_from_cart",
+                        arguments=json.dumps({"dish_id": "D0001", "quantity": 1}),
+                    ),
+                    ToolCall(
+                        id="add-1",
+                        name="add_to_cart",
+                        arguments=json.dumps({"dish_id": "D0005", "quantity": 1}),
+                    ),
+                ],
+            ),
+            LLMResponse("Removed one dosa and added Mysore Masala Dosa.", []),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+
+    response = _chat(
+        commerce_client,
+        token,
+        "Remove one dosa and add Mysore Masala Dosa.",
+    )
+    assert response.status_code == 200
+    assert "Removed one dosa" in response.json()["response"]
+    cart = commerce_client.get("/api/cart", headers=headers).json()
+    assert {
+        item["dish_id"]: item["quantity"] for item in cart["items"]
+    } == {"D0001": 1, "D0005": 1}
+
+    factory = commerce_client.app.state.test_session_factory
+    with factory() as session:
+        tool_messages = list(
+            session.scalars(
+                select(ConversationMessage)
+                .where(ConversationMessage.role == "tool")
+                .order_by(ConversationMessage.sequence)
+            )
+        )
+        assert [
+            item.metadata_json["name"] for item in tool_messages
+        ] == ["remove_from_cart", "add_to_cart"]
+
+
+def test_agent_never_claims_cart_removal_succeeded_after_tool_failure(
+    commerce_client,
+) -> None:
+    token = _token(commerce_client)
+    provider = ScriptedProvider(
+        [
+            _tool_call("remove_from_cart", {"dish_id": "D9999"}),
+            LLMResponse("I removed it from your cart.", []),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+
+    response = _chat(commerce_client, token, "Remove that dish from my cart.")
+    assert response.status_code == 200
+    answer = response.json()["response"]
+    assert "couldn't verify" in answer
+    assert "I removed it" not in answer
+
+
+def test_stream_never_emits_successful_removal_claim_after_tool_failure(
+    commerce_client,
+) -> None:
+    token = _token(commerce_client)
+
+    class FailedRemovalStreamer(ScriptedProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.round = 0
+
+        async def stream_complete(self, _messages, _tools):
+            from twiggy.agent.provider import StreamChunk
+
+            if self.round == 0:
+                self.round += 1
+                yield StreamChunk(
+                    tool_call_index=0,
+                    tool_call_id="failed-remove",
+                    tool_name="remove_from_cart",
+                    tool_arguments='{"dish_id":"D9999"}',
+                )
+                return
+            yield StreamChunk(content="I removed it from your cart.")
+
+    _configure_chat(commerce_client, FailedRemovalStreamer())
+    response = commerce_client.post(
+        "/api/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"message": "Remove that dish from my cart."},
+    )
+    assert response.status_code == 200
+    assert "I removed it from your cart." not in response.text
+    assert "couldn't verify that cart change" in response.text
+    assert "tool_failed" in response.text
+
+
+def test_agent_uses_order_history_for_yesterday_and_previous_order_tracking(
+    commerce_client,
+) -> None:
+    token = _token(commerce_client)
+    headers = {"Authorization": f"Bearer {token}"}
+    added = commerce_client.post(
+        "/api/cart/items",
+        headers=headers,
+        json={"dish_id": "D0001", "quantity": 1},
+    )
+    assert added.status_code == 201
+    preview = commerce_client.post("/api/orders/preview", headers=headers).json()
+    placed = commerce_client.post(
+        "/api/orders",
+        headers=headers,
+        json={"confirmation_id": preview["confirmation_id"]},
+    ).json()
+
+    yesterday_args = _apply_request_context(
+        "get_order_history", {"limit": 10}, "What did I order yesterday?"
+    )
+    expected_yesterday = (
+        datetime.now(UTC)
+        .astimezone(timezone(timedelta(hours=5, minutes=30)))
+        .date()
+        - timedelta(days=1)
+    ).isoformat()
+    assert yesterday_args["date_from"] == expected_yesterday
+    assert yesterday_args["date_to"] == expected_yesterday
+    five_cancelled = _apply_request_context(
+        "get_order_history", {}, "Show my last five cancelled orders."
+    )
+    assert five_cancelled["limit"] == 5
+    assert five_cancelled["status"] == "CANCELLED"
+    assert _apply_request_context(
+        "track_order", {}, "Track order #123abc"
+    )["display_id"] == "#123abc"
+
+    provider = ScriptedProvider(
+        [
+            _tool_call("get_order_history", {"limit": 10}),
+            _tool_call("track_order", {"order_id": placed["id"]}),
+            LLMResponse("Your previous order is placed.", []),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+    response = _chat(commerce_client, token, "Track my previous order.")
+    assert response.status_code == 200
+    conversation_id = response.json()["conversation_id"]
+
+    factory = commerce_client.app.state.test_session_factory
+    with factory() as session:
+        tool_messages = list(
+            session.scalars(
+                select(ConversationMessage)
+                .where(ConversationMessage.role == "tool")
+                .order_by(ConversationMessage.sequence)
+            )
+        )
+        assert [item.metadata_json["name"] for item in tool_messages] == [
+            "get_order_history",
+            "track_order",
+        ]
+        tracking = session.scalar(
+            select(ToolExecution).where(ToolExecution.tool_name == "track_order")
+        )
+        assert tracking is not None
+        assert tracking.arguments["order_id"] == placed["id"]
+
+    yesterday_provider = ScriptedProvider(
+        [
+            _tool_call("get_order_history", {"limit": 10}),
+            LLMResponse("There were no orders yesterday.", []),
+        ]
+    )
+    _configure_chat(commerce_client, yesterday_provider)
+    yesterday_response = _chat(
+        commerce_client,
+        token,
+        "What did I order yesterday?",
+        conversation_id,
+    )
+    assert yesterday_response.status_code == 200
+    with factory() as session:
+        history_executions = list(
+            session.scalars(
+                select(ToolExecution).where(
+                    ToolExecution.tool_name == "get_order_history"
+                )
+            )
+        )
+    assert any(
+        execution.arguments.get("date_from") == expected_yesterday
+        and execution.arguments.get("date_to") == expected_yesterday
+        for execution in history_executions
+    )
 
 
 def test_maximum_llm_tool_iterations_stops_safely(commerce_client) -> None:

@@ -1,7 +1,8 @@
 import asyncio
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
 
 import httpx2
 from mcp import Client
@@ -14,10 +15,12 @@ EXPECTED_TOOLS = {
     "search_restaurants",
     "get_menu",
     "add_to_cart",
+    "remove_from_cart",
     "view_cart",
     "preview_order",
     "place_order",
     "track_order",
+    "get_order_history",
     "cancel_order",
 }
 
@@ -82,6 +85,20 @@ def test_mcp_streamable_http_lists_exact_tools_and_invokes_authenticated_tool(
     assert set(add_schema["properties"]) == {"dish_id", "quantity"}
     assert "dish_id" in add_schema["required"]
     assert add_schema["properties"]["quantity"]["exclusiveMinimum"] == 0
+    remove_schema = next(
+        tool.input_schema for tool in tools.tools if tool.name == "remove_from_cart"
+    )
+    assert set(remove_schema["properties"]) == {"dish_id", "quantity", "clear_all"}
+    assert not remove_schema.get("required")
+    history_schema = next(
+        tool.input_schema for tool in tools.tools if tool.name == "get_order_history"
+    )
+    assert set(history_schema["properties"]) == {
+        "limit",
+        "status",
+        "date_from",
+        "date_to",
+    }
 
     cart_result = _mcp_call(commerce_client.app, token, "view_cart")
     assert cart_result.is_error is not True
@@ -318,6 +335,189 @@ def test_mcp_track_latest_no_orders_and_multiple_orders(commerce_client) -> None
         {"order_id": "not-a-uuid"},
     )
     assert invalid.is_error is True
+
+
+def test_mcp_remove_from_cart_is_atomic_owner_scoped_and_invalidates_preview(
+    commerce_client,
+) -> None:
+    owner_token = _token(commerce_client)
+    other_token = _token(commerce_client)
+    added = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 3},
+    )
+    assert added.is_error is not True
+    preview = _mcp_call(commerce_client.app, owner_token, "preview_order")
+    confirmation_id = _structured(preview)["confirmation_id"]
+
+    decreased = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    decreased_cart = _structured(decreased)
+    assert decreased.is_error is not True
+    assert decreased_cart["items"][0]["quantity"] == 2
+    assert decreased_cart["total_amount"] == 686
+    assert _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "place_order",
+        {"confirmation_id": confirmation_id},
+    ).is_error is True
+
+    too_many = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"dish_id": "D0001", "quantity": 3},
+    )
+    assert too_many.is_error is True
+    assert _structured(
+        _mcp_call(commerce_client.app, owner_token, "view_cart")
+    )["items"][0]["quantity"] == 2
+
+    invalid_dish = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"dish_id": "D9999"},
+    )
+    assert invalid_dish.is_error is True
+    assert _mcp_call(
+        commerce_client.app,
+        other_token,
+        "remove_from_cart",
+        {"dish_id": "D0001"},
+    ).is_error is True
+
+    removed = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"dish_id": "D0001"},
+    )
+    assert _structured(removed)["items"] == []
+    _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    cleared = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"clear_all": True},
+    )
+    assert _structured(cleared)["items"] == []
+    empty_clear = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "remove_from_cart",
+        {"clear_all": True},
+    )
+    assert empty_clear.is_error is not True
+    assert _structured(empty_clear)["total_amount"] == 0
+
+
+def test_mcp_concurrent_cart_removals_do_not_lose_updates(
+    concurrent_commerce_client,
+) -> None:
+    token = _token(concurrent_commerce_client)
+    app = concurrent_commerce_client.app
+    added = _mcp_call(
+        app, token, "add_to_cart", {"dish_id": "D0001", "quantity": 2}
+    )
+    assert _structured(added)["items"][0]["quantity"] == 2
+
+    def remove_one():
+        return _mcp_call(
+            app,
+            token,
+            "remove_from_cart",
+            {"dish_id": "D0001", "quantity": 1},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: remove_one(), range(2)))
+
+    assert all(result.is_error is not True for result in results)
+    assert _structured(_mcp_call(app, token, "view_cart"))["items"] == []
+
+
+def test_mcp_order_history_filters_and_short_id_tracking_are_user_scoped(
+    commerce_client,
+) -> None:
+    owner_token = _token(commerce_client)
+    other_token = _token(commerce_client)
+    empty_history = _mcp_call(
+        commerce_client.app, owner_token, "get_order_history", {}
+    )
+    assert empty_history.is_error is not True
+    assert _structured(empty_history)["orders"] == []
+
+    _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "add_to_cart",
+        {"dish_id": "D0001", "quantity": 1},
+    )
+    preview = _mcp_call(commerce_client.app, owner_token, "preview_order")
+    placed = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "place_order",
+        {"confirmation_id": _structured(preview)["confirmation_id"]},
+    )
+    order_id = _structured(placed)["id"]
+    created = date.fromisoformat(_structured(placed)["created_at"][:10])
+
+    history_result = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "get_order_history",
+        {
+            "limit": 1,
+            "status": "PLACED",
+            "date_from": created.isoformat(),
+            "date_to": created.isoformat(),
+        },
+    )
+    history = _structured(history_result)
+    assert history_result.is_error is not True
+    assert len(history["orders"]) == 1
+    record = history["orders"][0]
+    assert record["id"] == order_id
+    assert record["short_id"] == order_id.replace("-", "")[:8]
+    assert record["restaurant_name"] == "Chaat Hub 1"
+    assert record["items"][0]["quantity"] == 1
+    assert record["status"] == "PLACED"
+    assert record["eta_minutes"] is not None
+    assert history["has_more"] is False
+
+    tracked = _mcp_call(
+        commerce_client.app,
+        owner_token,
+        "track_order",
+        {"display_id": f"#{record['short_id'][:6]}"},
+    )
+    assert tracked.is_error is not True
+    assert _structured(tracked)["id"] == order_id
+    assert _mcp_call(
+        commerce_client.app,
+        other_token,
+        "track_order",
+        {"display_id": record["short_id"]},
+    ).is_error is True
+
+    too_many = _mcp_call(
+        commerce_client.app, owner_token, "get_order_history", {"limit": 51}
+    )
+    assert too_many.is_error is True
 
 
 def test_mcp_rejects_expired_order_confirmation(commerce_client) -> None:

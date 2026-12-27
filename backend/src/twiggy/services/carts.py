@@ -208,3 +208,65 @@ def remove_cart_item(
         session.flush()
         return _cart_response(session, cart)
 
+
+def remove_from_cart(
+    session: Session,
+    user: User,
+    *,
+    dish_id: str | None = None,
+    quantity: int | None = None,
+    clear_all: bool = False,
+) -> CartResponse:
+    if clear_all:
+        if dish_id is not None or quantity is not None:
+            raise CommerceError(
+                422, "clear_all cannot be combined with dish_id or quantity."
+            )
+    elif dish_id is None:
+        raise CommerceError(422, "dish_id is required unless clear_all is true.")
+    if quantity is not None and quantity <= 0:
+        raise CommerceError(422, "quantity must be greater than zero.")
+
+    with service_transaction(session):
+        cart = _active_cart(session, user.id, create=clear_all)
+        if cart is None:
+            raise CommerceError(404, "There is no active cart to modify.")
+
+        if clear_all:
+            items = list(
+                session.scalars(
+                    select(CartItem)
+                    .where(CartItem.cart_id == cart.id)
+                    .with_for_update()
+                )
+            )
+            if items:
+                for item in items:
+                    session.delete(item)
+                _invalidate_confirmations(session, cart.id)
+        else:
+            item = session.scalar(
+                select(CartItem)
+                .where(
+                    CartItem.cart_id == cart.id,
+                    CartItem.dish_id == dish_id,
+                )
+                .with_for_update()
+            )
+            if item is None:
+                raise CommerceError(404, "That dish is not in your cart.")
+            if quantity is not None and quantity > item.quantity:
+                raise CommerceError(
+                    409,
+                    f"Your cart has only {item.quantity} of that dish; "
+                    f"cannot remove {quantity}.",
+                )
+            if quantity is None or quantity == item.quantity:
+                session.delete(item)
+            else:
+                item.quantity -= quantity
+            _invalidate_confirmations(session, cart.id)
+
+        session.flush()
+        return _cart_response(session, cart)
+

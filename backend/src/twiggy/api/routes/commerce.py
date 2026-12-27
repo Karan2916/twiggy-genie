@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
@@ -11,8 +12,10 @@ from twiggy.schemas.commerce import (
     CartItemRequest,
     CartResponse,
     DishResponse,
+    OrderHistoryResponse,
     OrderPreviewResponse,
     OrderResponse,
+    OrderStatus,
     PlaceOrderRequest,
     RestaurantResponse,
 )
@@ -151,6 +154,25 @@ def place_current_order(
         user,
         request,
         large_order_threshold=settings.large_order_confirmation_threshold,
+    )
+
+
+@router.get("/orders", response_model=OrderHistoryResponse)
+def read_order_history(
+    limit: int = Query(default=10, ge=1, le=50),
+    status: OrderStatus | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderHistoryResponse:
+    return orders.get_order_history(
+        session,
+        user,
+        limit=limit,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
     )
 
 

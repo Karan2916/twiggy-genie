@@ -333,6 +333,78 @@ def test_preview_confirmation_places_once_and_scopes_orders(commerce_client) -> 
         assert session.scalar(select(func.count()).select_from(Order)) == 1
 
 
+def test_order_history_is_user_scoped_newest_first_and_filterable(commerce_client) -> None:
+    owner = _headers(commerce_client)
+    other_user = _headers(commerce_client)
+    assert commerce_client.get("/api/orders", headers=owner).json()["orders"] == []
+
+    first_preview = _preview(commerce_client, owner)
+    first = _place(commerce_client, owner, first_preview["confirmation_id"]).json()
+    cancelled = commerce_client.post(
+        f"/api/orders/{first['id']}/cancel", headers=owner
+    )
+    assert cancelled.status_code == 200
+
+    second_preview = _preview(commerce_client, owner)
+    second = _place(commerce_client, owner, second_preview["confirmation_id"]).json()
+    factory = commerce_client.app.state.test_session_factory
+    with factory() as session:
+        first_order = session.get(Order, uuid.UUID(first["id"]))
+        second_order = session.get(Order, uuid.UUID(second["id"]))
+        assert first_order is not None and second_order is not None
+        first_order.created_at = datetime(2026, 3, 1, 19, 0, tzinfo=UTC)
+        second_order.created_at = datetime(2026, 3, 2, 19, 0, tzinfo=UTC)
+        session.commit()
+
+    history = commerce_client.get("/api/orders", headers=owner)
+    assert history.status_code == 200
+    payload = history.json()
+    assert [order["id"] for order in payload["orders"]] == [
+        second["id"],
+        first["id"],
+    ]
+    assert payload["orders"][0]["short_id"] == second["id"].replace("-", "")[:8]
+    assert payload["orders"][0]["restaurant_name"] == "Chaat Hub 1"
+    assert payload["orders"][0]["items"][0]["quantity"] == 1
+    assert payload["orders"][0]["status"] == "PLACED"
+    assert payload["orders"][0]["eta_minutes"] is not None
+    assert payload["orders"][1]["status"] == "CANCELLED"
+    assert payload["orders"][1]["eta_minutes"] is None
+
+    limited = commerce_client.get(
+        "/api/orders",
+        headers=owner,
+        params={"limit": 1, "status": "PLACED"},
+    )
+    assert limited.status_code == 200
+    assert [order["id"] for order in limited.json()["orders"]] == [second["id"]]
+    assert limited.json()["has_more"] is False
+
+    date_filter = commerce_client.get(
+        "/api/orders",
+        headers=owner,
+        params={
+            "date_from": "2026-03-02",
+            "date_to": "2026-03-02",
+        },
+    )
+    assert date_filter.status_code == 200
+    assert [order["id"] for order in date_filter.json()["orders"]] == [first["id"]]
+
+    assert commerce_client.get("/api/orders", headers=other_user).json()["orders"] == []
+    assert commerce_client.get(
+        "/api/orders", headers=owner, params={"limit": 51}
+    ).status_code == 422
+    assert commerce_client.get(
+        "/api/orders", headers=owner, params={"status": "NOT_A_STATUS"}
+    ).status_code == 422
+    assert commerce_client.get(
+        "/api/orders",
+        headers=owner,
+        params={"date_from": "2026-03-02", "date_to": "2026-03-01"},
+    ).status_code == 422
+
+
 def test_simultaneous_placements_create_at_most_one_order(
     concurrent_commerce_client, monkeypatch
 ) -> None:

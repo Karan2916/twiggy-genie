@@ -12,6 +12,7 @@ from twiggy.agent.service import (
     AgentRequestError,
     chat_turn,
     get_conversation_history,
+    stream_chat_turn,
 )
 from twiggy.config import Settings, get_settings
 from twiggy.db.session import get_db
@@ -82,7 +83,7 @@ async def chat_stream(
             detail="A bearer token is required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    result = await _run_chat_turn(
+    stream_events = await stream_chat_turn(
         session,
         user,
         credentials.credentials,
@@ -93,8 +94,16 @@ async def chat_stream(
     )
 
     async def events():
-        event_data = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
-        yield f"event: message\ndata: {event_data}\n\n"
+        async for stream_event in stream_events:
+            event_name = stream_event["event"]
+            event_data = json.dumps(stream_event["data"], ensure_ascii=False)
+            yield f"event: {event_name}\ndata: {event_data}\n\n"
+            if event_name == "message_complete":
+                legacy = {
+                    "conversation_id": stream_event["data"].get("conversation_id"),
+                    "response": stream_event["data"].get("response", ""),
+                }
+                yield f"event: message\ndata: {json.dumps(legacy, ensure_ascii=False)}\n\n"
         yield "event: done\ndata: [DONE]\n\n"
 
     return StreamingResponse(
