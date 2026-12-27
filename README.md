@@ -3,7 +3,7 @@
 
 **An AI-powered food ordering platform built with conversational AI and the Model Context Protocol (MCP).**
 
-Twiggy Genie transforms food ordering into a natural-language conversation. Users can discover restaurants, explore menus, manage carts, preview and confirm orders, and track deliveries using an AI-powered assistant. Its commerce capabilities are also exposed through an authenticated remote MCP server, allowing external AI clients to interact with the platform.
+Twiggy Genie transforms food ordering into a natural-language conversation. Users can discover restaurants, explore menus, manage carts, preview and confirm orders, retrieve previous orders, and track deliveries using an AI-powered assistant. Its commerce capabilities are also exposed through an authenticated remote MCP server, allowing external AI clients to interact with the platform.
 
 Built for the **India AI Open Competition**.
 
@@ -21,32 +21,36 @@ Built for the **India AI Open Competition**.
 
 - **Restaurant Discovery:** Search restaurants across six cities and discover food based on cuisine, dietary preferences, allergens, price and availability.
 - **Commerce API:** REST APIs for restaurants, menus, carts, order previews, order placement and order management.
-- **Remote MCP Server:** An authenticated Streamable HTTP MCP server exposing the eight required commerce tools.
-- **AI Ordering Agent:** A conversational AI assistant powered by Azure AI Foundry GPT-4.1 that uses MCP tools to perform real commerce operations.
+- **Remote MCP Server:** Authenticated Streamable HTTP MCP server exposing the competition-required commerce tools.
+- **AI Ordering Agent:** Conversational AI assistant powered by Azure AI Foundry GPT-4.1 that uses MCP tools to perform commerce operations.
 - **Food Safety Guardrails:** Backend-enforced dietary, allergen, ownership, availability and order-confirmation validation.
 - **Order Simulation:** Order lifecycle management and estimated delivery time calculation.
 - **Evaluation Support:** Dedicated evaluation-token endpoint and automated intent evaluation.
 
 ### Additional Implemented Features
 
-Beyond the mandatory competition requirements, Twiggy Genie includes additional application and engineering capabilities:
+Twiggy Genie includes additional capabilities beyond the mandatory competition requirements:
 
 - **User Registration and Login:** Dedicated signup and login flows with password hashing.
 - **Personalized User Profiles:** Users can manage their name, address, city, dietary preference, allergens and default budget.
 - **Editable Preferences:** Profile information can be updated through the application.
-- **Profile-Aware Food Recommendations:** Restaurant and menu discovery takes user dietary and allergen preferences into account.
+- **Profile-Aware Food Discovery:** Restaurant and menu discovery takes user dietary and allergen preferences into account.
 - **Preference Change Validation:** Changes to dietary preferences trigger revalidation of cart items and pending order confirmations.
 - **Conversation History:** Conversations can be persisted and retrieved.
 - **Tool Execution Telemetry:** Agent tool activity is recorded for traceability and debugging.
 - **Authenticated Cart Isolation:** Each user has an independent cart and order data.
-- **Order Tracking:** Users can retrieve order status and delivery estimates through the assistant.
+- **Cart Item Removal:** Users can ask the assistant to remove a dish or reduce its quantity. Cart removal is atomic, owner-scoped and validates requested quantities.
+- **Order History:** Users can retrieve previous orders with status and date filters.
+- **IST Date Filtering:** Order-history date ranges use inclusive Indian Standard Time (IST) boundaries.
+- **Short-ID Order Tracking:** Users can track orders using convenient short order identifiers.
+- **Order Preview Invalidation:** Cart modifications invalidate outstanding order previews to prevent stale confirmations from being used.
 - **Confirmation Security:** Order confirmations are short-lived, user-bound and single-use.
-- **Responsive Web Interface:** A responsive chat-based ordering experience with cart and profile management.
+- **Responsive Web Interface:** Chat-based ordering experience with cart, profile and order-history management.
 - **Automated Evaluation Framework:** Separate deterministic, mocked and opt-in live evaluation paths.
 
 ## System Architecture
 
-Twiggy Genie follows a modular monolith architecture with shared commerce services. The REST API and MCP tools use the same business logic, ensuring that authentication, pricing, dietary restrictions and order validation remain consistent across interfaces.
+Twiggy Genie follows a modular monolith architecture with shared commerce services. REST endpoints and MCP tools reuse the same business logic, ensuring authentication, pricing, dietary restrictions and order validation remain consistent across interfaces.
 
 ```mermaid
 flowchart TD
@@ -54,11 +58,13 @@ flowchart TD
 
     W --> AUTH[Authentication and Profile]
     W --> CHAT[Conversational Interface]
-    W --> CART[Cart and Order UI]
+    W --> CART[Cart Management]
+    W --> ORDERS[Order History and Tracking]
 
     AUTH --> API[FastAPI Backend]
     CHAT --> API
     CART --> API
+    ORDERS --> API
 
     API --> AGENT[Genie AI Agent]
     API --> SERVICES[Shared Commerce Services]
@@ -76,46 +82,64 @@ flowchart TD
 
     API --> HISTORY[Conversation History and Tool Telemetry]
     HISTORY --> DB
+
+    SERVICES --> CARTOPS[Cart Add and Removal]
+    SERVICES --> ORDEROPS[Order History and Tracking]
 ```
 
 ### Architecture Components
 
 **1. Frontend Layer**
+
 - React and TypeScript application.
 - Conversational ordering interface.
 - Authentication and profile management.
-- Cart, order preview and tracking interface.
+- Cart management, including item removal.
+- Order preview and confirmation interface.
+- Order history and tracking views.
 - Server-Sent Events (SSE) chat communication.
 
 **2. Backend Layer**
+
 - FastAPI REST API.
 - Authentication and user-profile management.
 - Pydantic request and response validation.
 - SQLAlchemy database access.
 - Shared commerce service layer.
+- Owner-scoped cart and order operations.
+- Order-history retrieval with status and date filtering.
 
 **3. AI Agent Layer**
+
 - Azure AI Foundry GPT-4.1.
 - Natural-language intent interpretation.
 - Model tool-calling orchestration.
 - Official Python MCP client.
 - Authenticated MCP requests using the current user's bearer token.
 - Conversation persistence and tool execution telemetry.
+- Agent handling for cart removal and historical order retrieval.
+- Short-ID order tracking support.
 
 **4. MCP Layer**
+
 - Official Python MCP SDK.
 - Streamable HTTP transport.
 - Per-user bearer-token authentication.
-- Eight commerce tools.
+- Eight original competition-required tools.
+- Two additional commerce tools.
 - Shared service integration with the REST API.
+- Tool registry validation.
 
 **5. Data and Guardrail Layer**
+
 - PostgreSQL persistence.
 - User and profile isolation.
 - Restaurant and menu catalogue.
 - Cart and order persistence.
 - Dietary and allergen validation.
-- Confirmation and order lifecycle enforcement.
+- Atomic cart modifications.
+- Order-history retrieval from existing order records.
+- Confirmation invalidation and order lifecycle enforcement.
 
 ## Technology Stack
 
@@ -215,7 +239,9 @@ Authentication uses:
 
 `Authorization: Bearer <token>`
 
-The eight competition-required MCP tools are:
+The MCP server exposes the eight original competition-required tools along with two additional commerce tools.
+
+### Original Competition Tools
 
 | Tool | Purpose |
 |---|---|
@@ -228,7 +254,16 @@ The eight competition-required MCP tools are:
 | `track_order` | Retrieve order tracking information |
 | `cancel_order` | Cancel an order when permitted |
 
-The MCP server uses the same commerce services as the REST API instead of duplicating business logic.
+### Additional MCP Tools
+
+| Tool | Purpose |
+|---|---|
+| `remove_from_cart` | Remove a dish or reduce its quantity in the authenticated user's cart |
+| `get_order_history` | Retrieve previous orders with status and date filters |
+
+The two additional tools extend the original commerce capabilities without replacing the original eight tool names.
+
+The MCP server uses the same commerce services as the REST API instead of duplicating business logic. Its registry validates the expected ten-tool configuration.
 
 ## AI Ordering Workflow
 
@@ -240,12 +275,60 @@ A typical conversational ordering flow:
 4. The agent retrieves relevant dishes using `get_menu`.
 5. The user selects dishes and the agent updates the cart using `add_to_cart`.
 6. The agent retrieves the current cart using `view_cart`.
-7. The agent previews the order using `preview_order`.
-8. The user explicitly confirms the reviewed order.
-9. The agent places the order using `place_order`.
-10. The user can retrieve order status using `track_order`.
+7. The user can request a quantity change or item removal using `remove_from_cart`.
+8. The agent previews the order using `preview_order`.
+9. The user explicitly confirms the reviewed order.
+10. The agent places the order using `place_order`.
+11. The user can retrieve order status using `track_order`.
+12. The user can retrieve previous orders using `get_order_history`.
 
 The agent uses actual MCP tool calls for commerce operations rather than directly modifying database records.
+
+## Cart Management
+
+Cart operations are authenticated and scoped to the current user.
+
+Supported operations include:
+
+- Add dishes to the cart.
+- Update dish quantities.
+- Retrieve the current cart.
+- Remove a dish completely.
+- Reduce the quantity of a dish.
+- Validate requested removal quantities.
+- Recalculate cart totals.
+
+### Safe Cart Removal
+
+The `remove_from_cart` operation:
+
+- Verifies ownership of the cart.
+- Validates the requested dish and quantity.
+- Performs the modification atomically.
+- Returns the updated cart state.
+- Invalidates outstanding order previews when the cart changes.
+
+This ensures an old order confirmation cannot be used after modifying the reviewed cart.
+
+## Order History and Tracking
+
+Users can retrieve their previous orders instead of relying only on the latest order.
+
+The `get_order_history` MCP tool supports:
+
+- Retrieving previous orders.
+- Filtering by order status.
+- Filtering by date range.
+- Inclusive IST date-boundary handling.
+- Owner-scoped access to order records.
+
+The implementation uses existing order records and does not require a separate order-history database table.
+
+### Short-ID Tracking
+
+Order tracking supports convenient short order identifiers in addition to full order identifiers.
+
+The agent can help resolve an order using the authenticated user's order information and retrieve its current status.
 
 ## Food Safety and Business Guardrails
 
@@ -260,6 +343,9 @@ Important business rules are enforced by backend services, not solely through LL
 - Order placement requires explicit preview confirmation.
 - Restaurant descriptions and menu text are treated as untrusted catalogue data.
 - Profile preference changes trigger revalidation of cart items and pending confirmations.
+- Cart removal validates ownership and quantities.
+- Cart modifications invalidate outstanding order confirmations.
+- Order history is restricted to the authenticated user.
 
 The LLM interprets natural language and selects tools. It is not the authority for ownership, food safety, prices or order confirmation.
 
@@ -333,21 +419,28 @@ The deterministic mock evaluation exercises the 40 supplied intent cases through
 
 These figures describe the recorded deterministic mock evaluation. They are not a guarantee of 100% success on hidden tests or live model conversations.
 
-### Additional Automated Evaluation
+### Latest Additional Verification
 
-The evaluation framework includes:
+The latest cart-removal and order-history implementation was verified with:
 
-- Authentication and user-isolation tests.
-- Account registration, login and profile-update tests.
-- Commerce API and order lifecycle tests.
-- MCP tool integration tests.
-- Dietary and allergen guardrail tests.
-- Order confirmation and replay protection tests.
-- Deterministic and mocked agent evaluation.
-- Opt-in live LLM evaluation.
-- Frontend interaction tests.
+| Verification | Result |
+|---|---:|
+| Backend test suite | 130 passed |
+| Frontend test suite | 24 passed |
+| Dataset tests | 14 passed |
+| Lint | Passed |
+| Production build | Passed |
+| PostgreSQL 16 migration and smoke test | Passed |
 
-Live model evaluation requires valid provider credentials and may incur provider charges.
+Additional PostgreSQL smoke-test coverage included:
+
+- Cart-removal behavior.
+- Order-preview invalidation after cart changes.
+- Order-history retrieval.
+- Inclusive IST date-boundary filtering.
+- Commerce and MCP integration.
+
+The latest implementation's live GPT-4.1 requests were not exercised. Agent behavior is covered by scripted tests; live model behavior should be evaluated separately.
 
 ## Local Development
 
@@ -451,7 +544,7 @@ The frontend proxies API and MCP traffic to the backend service. Production conf
 
 ## Future Enhancements
 
-Potential extensions beyond the current verified implementation include:
+Potential extensions beyond the currently implemented feature set include:
 
 - Voice-based food ordering.
 - Hinglish conversational ordering.
@@ -459,9 +552,6 @@ Potential extensions beyond the current verified implementation include:
 - Learned food preferences from previous orders.
 - Live order-status updates pushed into the chat.
 - Context-aware food recommendations using time and weather.
-- Expanded order-history and cart-removal MCP operations.
-
-These are listed as future enhancements and should not be confused with the currently verified feature set.
 
 ## Project Documentation
 
