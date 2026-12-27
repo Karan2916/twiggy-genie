@@ -1,45 +1,121 @@
 
 # Twiggy Genie
 
-**AI-powered food ordering through natural-language chat and the Model Context Protocol (MCP).**
+**An AI-powered food ordering platform built with conversational AI and the Model Context Protocol (MCP).**
 
-Twiggy Genie is a full-stack food-ordering platform built for the India AI Open competition. Users can discover restaurants, explore menus, manage their cart, preview orders, confirm placement, and track or cancel orders through an AI-powered assistant. The same commerce capabilities are exposed through an authenticated remote MCP server for compatible AI clients.
+Twiggy Genie transforms food ordering into a natural-language conversation. Users can discover restaurants, explore menus, manage carts, preview and confirm orders, and track deliveries using an AI-powered assistant. Its commerce capabilities are also exposed through an authenticated remote MCP server, allowing external AI clients to interact with the platform.
+
+Built for the **India AI Open Competition**.
 
 ## Live Application
 
-- **Web App:** https://divine-possibility-production-5e0a5e68.up.railway.app
+- **Web Application:** https://divine-possibility-production-5e0a5e68.up.railway.app
 - **Backend API:** https://twiggy-genie-production-c1b11477.up.railway.app
 - **API Documentation:** https://twiggy-genie-production-c1b11477.up.railway.app/docs
-- **MCP Endpoint:** https://twiggy-genie-production-c1b11477.up.railway.app/mcp
+- **Remote MCP Endpoint:** https://twiggy-genie-production-c1b11477.up.railway.app/mcp
 - **GitHub Repository:** https://github.com/Karan2916/twiggy-genie
 
 ## Features
 
-- **Restaurant Discovery:** Search restaurants across six cities and filter menus by cuisine, dietary preference, allergens, price and availability.
-- **User Authentication:** Sign up, log in and manage personalized profiles.
-- **Personalized Preferences:** Configure city, address, dietary restrictions, allergens and default budget.
-- **AI Conversational Ordering:** Interact with Genie using natural language to discover restaurants, explore menus and manage food orders.
-- **Cart Management:** Add dishes and manage quantities through authenticated operations.
-- **Order Management:** Preview, place, track and cancel eligible orders.
-- **Food Safety Guardrails:** Dietary and allergen restrictions are enforced at the backend.
-- **Remote MCP Integration:** Exposes commerce capabilities through an authenticated Streamable HTTP MCP server.
+### Core Competition Features
 
-## Architecture
+- **Restaurant Discovery:** Search restaurants across six cities and discover food based on cuisine, dietary preferences, allergens, price and availability.
+- **Commerce API:** REST APIs for restaurants, menus, carts, order previews, order placement and order management.
+- **Remote MCP Server:** An authenticated Streamable HTTP MCP server exposing the eight required commerce tools.
+- **AI Ordering Agent:** A conversational AI assistant powered by Azure AI Foundry GPT-4.1 that uses MCP tools to perform real commerce operations.
+- **Food Safety Guardrails:** Backend-enforced dietary, allergen, ownership, availability and order-confirmation validation.
+- **Order Simulation:** Order lifecycle management and estimated delivery time calculation.
+- **Evaluation Support:** Dedicated evaluation-token endpoint and automated intent evaluation.
+
+### Additional Implemented Features
+
+Beyond the mandatory competition requirements, Twiggy Genie includes additional application and engineering capabilities:
+
+- **User Registration and Login:** Dedicated signup and login flows with password hashing.
+- **Personalized User Profiles:** Users can manage their name, address, city, dietary preference, allergens and default budget.
+- **Editable Preferences:** Profile information can be updated through the application.
+- **Profile-Aware Food Recommendations:** Restaurant and menu discovery takes user dietary and allergen preferences into account.
+- **Preference Change Validation:** Changes to dietary preferences trigger revalidation of cart items and pending order confirmations.
+- **Conversation History:** Conversations can be persisted and retrieved.
+- **Tool Execution Telemetry:** Agent tool activity is recorded for traceability and debugging.
+- **Authenticated Cart Isolation:** Each user has an independent cart and order data.
+- **Order Tracking:** Users can retrieve order status and delivery estimates through the assistant.
+- **Confirmation Security:** Order confirmations are short-lived, user-bound and single-use.
+- **Responsive Web Interface:** A responsive chat-based ordering experience with cart and profile management.
+- **Automated Evaluation Framework:** Separate deterministic, mocked and opt-in live evaluation paths.
+
+## System Architecture
+
+Twiggy Genie follows a modular monolith architecture with shared commerce services. The REST API and MCP tools use the same business logic, ensuring that authentication, pricing, dietary restrictions and order validation remain consistent across interfaces.
 
 ```mermaid
 flowchart TD
-    U[User] --> W[React Web App]
-    W -->|REST API / Chat| B[FastAPI Backend]
-    W -->|SSE Chat Stream| A[Genie AI Agent]
-    A -->|Official MCP Client| M[MCP Server]
-    M --> S[Shared Commerce Services]
-    B --> S
-    S --> D[(PostgreSQL)]
-    A --> L[Azure AI Foundry GPT-4.1]
-    S --> G[Food Safety Guardrails]
+    U[User] --> W[React Web Application]
+
+    W --> AUTH[Authentication and Profile]
+    W --> CHAT[Conversational Interface]
+    W --> CART[Cart and Order UI]
+
+    AUTH --> API[FastAPI Backend]
+    CHAT --> API
+    CART --> API
+
+    API --> AGENT[Genie AI Agent]
+    API --> SERVICES[Shared Commerce Services]
+
+    AGENT --> LLM[Azure AI Foundry GPT-4.1]
+    AGENT --> CLIENT[Official MCP Client]
+
+    CLIENT --> MCP[Streamable HTTP MCP Server]
+    MCP --> SERVICES
+
+    SERVICES --> GUARD[Food Safety and Business Guardrails]
+    SERVICES --> DB[(PostgreSQL)]
+
+    SERVICES --> SIM[Order Lifecycle and ETA Simulator]
+
+    API --> HISTORY[Conversation History and Tool Telemetry]
+    HISTORY --> DB
 ```
 
-The backend follows a modular monolith architecture. REST endpoints and MCP tools reuse the same commerce service layer to ensure consistent business rules.
+### Architecture Components
+
+**1. Frontend Layer**
+- React and TypeScript application.
+- Conversational ordering interface.
+- Authentication and profile management.
+- Cart, order preview and tracking interface.
+- Server-Sent Events (SSE) chat communication.
+
+**2. Backend Layer**
+- FastAPI REST API.
+- Authentication and user-profile management.
+- Pydantic request and response validation.
+- SQLAlchemy database access.
+- Shared commerce service layer.
+
+**3. AI Agent Layer**
+- Azure AI Foundry GPT-4.1.
+- Natural-language intent interpretation.
+- Model tool-calling orchestration.
+- Official Python MCP client.
+- Authenticated MCP requests using the current user's bearer token.
+- Conversation persistence and tool execution telemetry.
+
+**4. MCP Layer**
+- Official Python MCP SDK.
+- Streamable HTTP transport.
+- Per-user bearer-token authentication.
+- Eight commerce tools.
+- Shared service integration with the REST API.
+
+**5. Data and Guardrail Layer**
+- PostgreSQL persistence.
+- User and profile isolation.
+- Restaurant and menu catalogue.
+- Cart and order persistence.
+- Dietary and allergen validation.
+- Confirmation and order lifecycle enforcement.
 
 ## Technology Stack
 
@@ -49,31 +125,56 @@ The backend follows a modular monolith architecture. REST endpoints and MCP tool
 | Backend | Python, FastAPI, Pydantic |
 | Database | PostgreSQL, SQLAlchemy 2.0 |
 | Migrations | Alembic |
+| AI Model | Azure AI Foundry GPT-4.1 |
 | MCP | Official Python MCP SDK, Streamable HTTP |
-| AI Agent | Azure AI Foundry GPT-4.1, Tool Calling |
-| Testing | Pytest, Frontend Tests, Playwright |
-| Deployment | Railway, Docker |
+| Communication | REST APIs, Server-Sent Events |
+| Authentication | Bearer tokens, password hashing |
+| Testing | Pytest, frontend tests, Playwright |
+| Deployment | Railway, Docker, Nginx |
 
 ## Dataset
 
-The project uses the competition-provided dataset without modifying its canonical source records.
+Twiggy Genie uses the competition-provided dataset without modifying its canonical source records.
 
-- 120 restaurants
-- 3,000 dishes
-- 40 sample user intents
-- 6 cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune
-- 25 dishes per restaurant
+| Dataset | Count |
+|---|---:|
+| Restaurants | 120 |
+| Dishes | 3,000 |
+| Sample user intents | 40 |
+| Cities | 6 |
+| Dishes per restaurant | 25 |
 
-The seed and validation scripts check record counts, restaurant references, dish counts and JSON/CSV parity.
+Supported cities:
 
-## Authentication
+- Bengaluru
+- Mumbai
+- Delhi
+- Hyderabad
+- Chennai
+- Pune
+
+The dataset includes restaurant details, cuisine information, availability, dish prices, dietary classifications, allergens, spice levels, ratings and preparation times.
+
+Dataset validation checks record counts, restaurant references, dish counts and JSON/CSV parity.
+
+## Authentication and User Profiles
 
 The application supports:
 
-- `POST /api/auth/signup`
-- `POST /api/auth/login`
-- `GET /api/profile`
-- `PATCH /api/profile`
+| Endpoint | Description |
+|---|---|
+| `POST /api/auth/signup` | Register a new account |
+| `POST /api/auth/login` | Authenticate an existing user |
+| `GET /api/profile` | Retrieve the authenticated user's profile |
+| `PATCH /api/profile` | Update profile preferences |
+
+User profiles support:
+
+- Name and address.
+- City.
+- Dietary preference.
+- Allergen restrictions.
+- Default ordering budget.
 
 Passwords are hashed. API bearer tokens are randomly generated, and only token hashes are persisted. Authenticated resources are scoped to the current user.
 
@@ -102,7 +203,7 @@ Example response:
 }
 ```
 
-Each request creates a fresh evaluation identity and profile. The returned token can be used for authenticated REST and MCP operations.
+Every request creates a fresh evaluation identity and profile. The returned token can be used for authenticated REST and MCP operations.
 
 ## MCP Server
 
@@ -110,7 +211,7 @@ The remote MCP endpoint is:
 
 `https://twiggy-genie-production-c1b11477.up.railway.app/mcp`
 
-Authentication uses the HTTP header:
+Authentication uses:
 
 `Authorization: Bearer <token>`
 
@@ -118,46 +219,135 @@ The eight competition-required MCP tools are:
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Find restaurants using supported search criteria |
+| `search_restaurants` | Discover restaurants using supported search criteria |
 | `get_menu` | Retrieve restaurant menus with relevant filters |
 | `add_to_cart` | Add dishes or update quantities |
 | `view_cart` | Retrieve the authenticated user's cart |
-| `preview_order` | Validate the cart and generate a confirmation |
+| `preview_order` | Validate the cart and generate an order confirmation |
 | `place_order` | Place an order using a valid confirmation |
 | `track_order` | Retrieve order tracking information |
 | `cancel_order` | Cancel an order when permitted |
 
-The MCP adapters call shared commerce services rather than implementing separate ordering rules.
+The MCP server uses the same commerce services as the REST API instead of duplicating business logic.
 
-### Order Confirmation Safety
+## AI Ordering Workflow
 
-`place_order` requires a valid, unexpired confirmation identifier generated by `preview_order`.
+A typical conversational ordering flow:
 
-The confirmation is associated with the user and reviewed cart state. Placement revalidates the cart and consumes the confirmation as part of order creation. Missing, expired, reused or mismatched confirmations cannot place an order.
+1. The user describes what they want in natural language.
+2. The AI agent interprets the request and identifies the appropriate MCP operation.
+3. The agent searches restaurants using `search_restaurants`.
+4. The agent retrieves relevant dishes using `get_menu`.
+5. The user selects dishes and the agent updates the cart using `add_to_cart`.
+6. The agent retrieves the current cart using `view_cart`.
+7. The agent previews the order using `preview_order`.
+8. The user explicitly confirms the reviewed order.
+9. The agent places the order using `place_order`.
+10. The user can retrieve order status using `track_order`.
+
+The agent uses actual MCP tool calls for commerce operations rather than directly modifying database records.
 
 ## Food Safety and Business Guardrails
 
-Important checks are enforced by backend code:
+Important business rules are enforced by backend services, not solely through LLM prompts.
 
-- Dishes conflicting with a user's allergen profile cannot be added or ordered.
+- Dishes conflicting with the user's allergen profile cannot be added or ordered.
 - Dietary restrictions are checked against dish attributes.
 - Jain filtering requires a vegetarian dish marked Jain-friendly.
 - Cart and order operations are scoped to the authenticated user.
 - Closed restaurants cannot accept new orders.
-- Cart and order totals are calculated by backend services.
+- Prices and cart totals are calculated by backend services.
 - Order placement requires explicit preview confirmation.
 - Restaurant descriptions and menu text are treated as untrusted catalogue data.
 - Profile preference changes trigger revalidation of cart items and pending confirmations.
 
-The LLM helps interpret natural language and select tools. It is not the authority for ownership, food safety, prices or order confirmation.
+The LLM interprets natural language and selects tools. It is not the authority for ownership, food safety, prices or order confirmation.
+
+### Secure Order Confirmation
+
+`place_order` requires a valid, unexpired confirmation identifier generated by `preview_order`.
+
+The confirmation is:
+
+- Associated with the authenticated user.
+- Bound to the reviewed cart state.
+- Time-limited.
+- Single-use.
+- Revalidated before order placement.
+
+Missing, expired, reused or mismatched confirmations cannot place an order.
 
 ## Order Lifecycle and ETA
 
-Orders follow this lifecycle:
+Orders follow the lifecycle:
 
 `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`
 
-The backend includes order-status simulation. Delivery estimates use preparation time and a distance-based travel estimate derived from restaurant and user location data, with a fallback when precise coordinates are unavailable.
+The backend includes an order-status simulator.
+
+Estimated delivery time is calculated using preparation time and a distance-based travel estimate derived from restaurant and user location data, with a fallback when precise coordinates are unavailable.
+
+Order tracking and cancellation are handled through authenticated commerce operations.
+
+## Testing and Evaluation
+
+### Backend Tests
+
+From the `backend/` directory:
+
+```powershell
+..\.venv\Scripts\python.exe -m pytest
+```
+
+### Frontend Tests and Checks
+
+From the `frontend/` directory:
+
+```powershell
+npm test
+npm run lint
+npm run build
+```
+
+### Competition Intent Evaluation
+
+Run from the repository root:
+
+```powershell
+.venv\Scripts\python.exe backend\scripts\evaluate_intents.py --mode mock
+```
+
+The deterministic mock evaluation exercises the 40 supplied intent cases through the local agent and application/MCP integration while replacing the external LLM boundary with deterministic responses.
+
+### Recorded Deterministic Evaluation
+
+| Metric | Result |
+|---|---:|
+| Sample intents exercised | 40 |
+| Task success | 40/40 (100%) |
+| Constraint violations | 0 |
+| Guardrail checks passed | 19/19 |
+| Average MCP calls | 2.425 |
+| Average latency | 117.03 ms |
+| LLM cost | Not measured in mock mode |
+
+These figures describe the recorded deterministic mock evaluation. They are not a guarantee of 100% success on hidden tests or live model conversations.
+
+### Additional Automated Evaluation
+
+The evaluation framework includes:
+
+- Authentication and user-isolation tests.
+- Account registration, login and profile-update tests.
+- Commerce API and order lifecycle tests.
+- MCP tool integration tests.
+- Dietary and allergen guardrail tests.
+- Order confirmation and replay protection tests.
+- Deterministic and mocked agent evaluation.
+- Opt-in live LLM evaluation.
+- Frontend interaction tests.
+
+Live model evaluation requires valid provider credentials and may incur provider charges.
 
 ## Local Development
 
@@ -202,15 +392,19 @@ cd backend
 ..\.venv\Scripts\python.exe scripts\seed_data.py
 ```
 
-Start the API:
+Start the backend:
 
 ```powershell
 ..\.venv\Scripts\python.exe -m uvicorn twiggy.main:app --reload --app-dir src
 ```
 
-The API is available at `http://127.0.0.1:8000`.
+The backend is available at:
 
-Swagger documentation is available at `http://127.0.0.1:8000/docs`.
+`http://127.0.0.1:8000`
+
+Swagger documentation:
+
+`http://127.0.0.1:8000/docs`
 
 ### 3. Set Up the Frontend
 
@@ -222,7 +416,9 @@ npm ci
 npm run dev
 ```
 
-Vite serves the frontend at `http://localhost:5173`.
+The frontend is available at:
+
+`http://localhost:5173`
 
 ### 4. Environment Variables
 
@@ -243,70 +439,36 @@ See `.env.example` for documented variable names and safe placeholders.
 
 Never commit API keys, passwords, bearer tokens or production database URLs.
 
-## Tests and Evaluation
-
-### Backend Tests
-
-From `backend/`:
-
-```powershell
-..\.venv\Scripts\python.exe -m pytest
-```
-
-### Frontend Checks
-
-From `frontend/`:
-
-```powershell
-npm test
-npm run lint
-npm run build
-```
-
-### Competition Intent Evaluation
-
-From the repository root:
-
-```powershell
-.venv\Scripts\python.exe backend\scripts\evaluate_intents.py --mode mock
-```
-
-The deterministic mock mode exercises the 40 supplied intent cases through the local agent and application/MCP integration while replacing the external LLM boundary with deterministic responses.
-
-**Recorded deterministic evaluation result:**
-
-| Metric | Result |
-|---|---:|
-| Sample intents exercised | 40 |
-| Task success | 40/40 (100%) |
-| Constraint violations | 0 |
-| Guardrail checks passed | 19/19 |
-| Average MCP calls | 2.425 |
-| Average latency | 117.03 ms |
-| LLM cost | Not measured in mock mode |
-
-These results describe the recorded mock evaluation run. They are not a guarantee of 100% success on hidden tests or live model conversations.
-
 ## Deployment
 
-The production application is deployed using Railway:
+The production application is deployed on Railway using separate services:
 
-- PostgreSQL database
-- FastAPI backend and MCP server
-- React frontend served through Nginx
+- PostgreSQL database.
+- FastAPI backend and MCP server.
+- React frontend served through Nginx.
 
 The frontend proxies API and MCP traffic to the backend service. Production configuration and secrets are stored in Railway environment variables.
 
-## Repository Documentation
+## Future Enhancements
 
-- `ARCHITECTURE.md` – System architecture, data model, request flows and design decisions.
-- `AI_USAGE_LOG.md` – AI tools used during development and how generated output was reviewed and tested.
-- `.env.example` – Environment variable template containing safe placeholders.
+Potential extensions beyond the current verified implementation include:
 
-## Current Scope and Limitations
+- Voice-based food ordering.
+- Hinglish conversational ordering.
+- Group ordering through shareable links.
+- Learned food preferences from previous orders.
+- Live order-status updates pushed into the chat.
+- Context-aware food recommendations using time and weather.
+- Expanded order-history and cart-removal MCP operations.
 
-The competition-required commerce, authentication, MCP and web-agent flows form the core of this project.
+These are listed as future enhancements and should not be confused with the currently verified feature set.
 
-Order-history and dedicated cart-removal MCP tools are proposed extensions and are not part of the original eight-tool competition contract unless separately implemented and verified.
+## Project Documentation
 
-ode and explaining its design decisions during the walkthrough.
+- `ARCHITECTURE.md` – Detailed system architecture, data model, request flows and design decisions.
+- `.env.example` – Environment variable template with safe placeholders.
+- `evaluation/` – Automated evaluation framework and test artifacts.
+
+---
+
+**Twiggy Genie — Making food ordering conversational, personalized and accessible through MCP.**
