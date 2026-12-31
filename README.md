@@ -37,7 +37,7 @@ Twiggy Genie includes additional capabilities beyond the mandatory competition r
 - **Profile-Aware Food Discovery:** Restaurant and menu discovery takes user dietary and allergen preferences into account.
 - **Preference Change Validation:** Changes to dietary preferences trigger revalidation of cart items and pending order confirmations.
 - **Conversation History:** Conversations can be persisted and retrieved.
-- **Voice Ordering:** Browser-native Indian English (`en-IN`) speech recognition and English speech output, with voice requests sent to the existing agent. Hinglish and other code-switched speech recognition depends on browser support and may vary.
+- **Voice Ordering:** Browser-native Indian English (`en-IN`) speech recognition and English speech output, with voice requests sent to the existing agent. The agent is instructed to understand Hinglish and other code-switched requests; transcription accuracy depends on browser speech recognition and may vary.
 - **Tool Execution Telemetry:** Agent tool activity is recorded for traceability and debugging.
 - **Authenticated Cart Isolation:** Each user has an independent cart and order data.
 - **Cart Item Removal:** Users can ask the assistant to remove a dish or reduce its quantity. Cart removal is atomic, owner-scoped and validates requested quantities.
@@ -420,7 +420,9 @@ The deterministic mock evaluation exercises the 40 supplied intent cases through
 
 These figures describe the recorded deterministic mock evaluation. They are not a guarantee of 100% success on hidden tests or live model conversations.
 
-### Latest Additional Verification
+### Recorded Cart and Order-History Verification
+
+The following results are a recorded verification snapshot for the cart-removal and order-history changes; they are not current test counts for every later change.
 
 The latest cart-removal and order-history implementation was verified with:
 
@@ -475,7 +477,7 @@ Start PostgreSQL:
 docker compose up -d db
 ```
 
-The local Compose configuration uses port `5433` to avoid conflicts with a locally installed PostgreSQL service.
+The local Compose configuration publishes PostgreSQL on host port `5433` to avoid conflicts with a locally installed PostgreSQL service. The copied `.env.example` uses this port in `DATABASE_URL`.
 
 Run migrations, validate and seed the dataset:
 
@@ -545,10 +547,8 @@ The frontend proxies API and MCP traffic to the backend service. Production conf
 
 ## Future Enhancements
 
-Potential extensions beyond the currently implemented feature set include:
+Potential extensions not currently implemented include:
 
-- Voice-based food ordering.
-- Hinglish conversational ordering.
 - Group ordering through shareable links.
 - Learned food preferences from previous orders.
 - Live order-status updates pushed into the chat.
