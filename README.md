@@ -37,6 +37,7 @@ Twiggy Genie includes additional capabilities beyond the mandatory competition r
 - **Profile-Aware Food Discovery:** Restaurant and menu discovery takes user dietary and allergen preferences into account.
 - **Preference Change Validation:** Changes to dietary preferences trigger revalidation of cart items and pending order confirmations.
 - **Conversation History:** Conversations can be persisted and retrieved.
+- **Voice Ordering:** Browser-native Indian English (`en-IN`) speech recognition and English speech output, with voice requests sent to the existing agent. Hinglish and other code-switched speech recognition depends on browser support and may vary.
 - **Tool Execution Telemetry:** Agent tool activity is recorded for traceability and debugging.
 - **Authenticated Cart Isolation:** Each user has an independent cart and order data.
 - **Cart Item Removal:** Users can ask the assistant to remove a dish or reduce its quantity. Cart removal is atomic, owner-scoped and validates requested quantities.

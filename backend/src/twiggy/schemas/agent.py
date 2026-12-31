@@ -10,6 +10,7 @@ class ChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: uuid.UUID | None = None
+    voice_language: str | None = Field(default=None, pattern="^en$")
 
 
 class ChatResponse(BaseModel):

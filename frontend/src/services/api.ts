@@ -270,6 +270,7 @@ export async function sendChatStream(
   callbacks?: {
     onTextDelta?: (text: string) => void
     onEvent?: (eventName: string, data: Record<string, unknown>) => void
+    voiceLanguage?: 'en'
   },
 ): Promise<ChatResponse> {
   let response: Response
@@ -284,6 +285,7 @@ export async function sendChatStream(
       body: JSON.stringify({
         message,
         ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(callbacks?.voiceLanguage ? { voice_language: callbacks.voiceLanguage } : {}),
       }),
     })
   } catch {

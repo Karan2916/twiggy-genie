@@ -153,6 +153,19 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('Twiggy Genie frontend', () => {
+  it('offers voice mode and keeps text chat available', async () => {
+    startWithSession()
+    const user = userEvent.setup()
+    render(<App />)
+
+    const voiceButton = await screen.findByRole('button', { name: 'Start voice mode' })
+    expect(screen.queryByLabelText('Voice language')).not.toBeInTheDocument()
+    await user.click(voiceButton)
+
+    expect(screen.getByText(/Speech recognition is not supported/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Message Genie')).toBeEnabled()
+  }, 10000)
+
   it('renders an independently scrollable conversation area', async () => {
     startWithSession()
     const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollTo')

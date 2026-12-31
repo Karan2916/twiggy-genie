@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -43,6 +43,9 @@ import {
   type OrderPreview,
   type ToolTrace,
 } from './services/api'
+import VoiceControl from './components/VoiceControl'
+import { useVoiceAssistant } from './hooks/useVoiceAssistant'
+import type { VoiceLanguageCode } from './services/speechRecognition'
 import './App.css'
 
 type UserSession = {
@@ -1098,6 +1101,16 @@ function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const pendingPreview = useMemo(() => getPendingPreview(messages), [messages])
+  const submitVoiceMessage = useCallback(
+    (
+      text: string,
+      onComplete: (response: string) => void,
+    ) => {
+      void submitMessage(text, { onComplete, voiceLanguage: 'en' })
+    },
+    [session, conversationId, sending],
+  )
+  const voice = useVoiceAssistant(submitVoiceMessage)
 
   useEffect(() => {
     if (!session) return
@@ -1194,7 +1207,13 @@ function App() {
     }
   }
 
-  async function submitMessage(text = draft) {
+  async function submitMessage(
+    text = draft,
+    options?: {
+      onComplete?: (response: string) => void
+      voiceLanguage?: VoiceLanguageCode
+    },
+  ) {
     const message = text.trim()
     if (!message || !session || sending) return
     setDraft('')
@@ -1266,6 +1285,7 @@ function App() {
               }
             }
           },
+          ...(options?.voiceLanguage ? { voiceLanguage: options.voiceLanguage } : {}),
         },
       )
       setConversationId(result.conversation_id)
@@ -1285,6 +1305,7 @@ function App() {
         ))
       }
       await refreshCart(session.token)
+      options?.onComplete?.(result.response)
     } catch (caught) {
       setMessages((current) => current.filter((entry) => entry.id !== temporaryId))
       setRetryMessage(message)
@@ -1469,6 +1490,19 @@ function App() {
           </div>
         )}
         <div className="composer-wrap">
+          <VoiceControl
+            active={voice.active}
+            paused={voice.paused}
+            state={voice.state}
+            interimTranscript={voice.interimTranscript}
+            error={voice.error}
+            onStart={voice.start}
+            onStop={voice.stop}
+            onPause={voice.pause}
+            onResume={voice.resume}
+            onRetry={voice.retry}
+            onStopSpeaking={voice.stopSpeaking}
+          />
           {pendingPreview && (
             <div className="confirmation-reminder">
               <ShieldCheck size={15} />

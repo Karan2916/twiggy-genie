@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from twiggy.agent.mcp_client import MCPClientFactory
 from twiggy.agent.provider import LLMProviderError, LLMResponse, ToolCall
-from twiggy.agent.service import _apply_request_context, _is_explicit_confirmation
+from twiggy.agent.service import _apply_request_context, _is_explicit_confirmation, _system_prompt
 from twiggy.api.routes.chat import get_chat_provider, get_mcp_client_factory
 from twiggy.config import Settings, get_settings
 from twiggy.models import (
@@ -56,12 +56,23 @@ def _tool_call(name: str, arguments: dict, call_id: str | None = None) -> LLMRes
             "I explicitly confirm. Please place the order shown in the preview.",
             True,
         ),
+        ("Yeah, please go ahead.", True),
+        ("Please go ahead.", True),
+        ("Sure, go ahead.", True),
+        ("Please proceed.", True),
         ("Maybe confirm and place the order from the preview.", False),
         ("Looks good.", False),
     ],
 )
 def test_explicit_confirmation_detection(message: str, expected: bool) -> None:
     assert _is_explicit_confirmation(message) is expected
+
+
+def test_voice_agent_responds_in_english_to_code_switched_speech() -> None:
+    prompt = _system_prompt(None, "en")
+    assert "Always respond in clear, natural English" in prompt
+    assert "Hinglish" in prompt
+    assert "Preserve the user's original meaning" in prompt
 
 
 def test_azure_stream_parser_normal_text_and_tool_deltas() -> None:

@@ -94,13 +94,23 @@ with cancel_order.
 """
 
 
-def _system_prompt(profile: UserProfile | None) -> str:
+def _system_prompt(profile: UserProfile | None, voice_language: str | None = None) -> str:
     india_today = datetime.now(UTC).astimezone(
         timezone(timedelta(hours=5, minutes=30))
     ).date().isoformat()
     date_context = f"\nCurrent date in India (IST): {india_today}."
+    language_context = ""
+    if voice_language:
+        language_context = (
+            "\nThis request came from voice mode. Always respond in clear, natural English, "
+            "even when the user speaks Hindi, Hinglish, another Indian language, or mixes "
+            "languages. Understand imperfect grammar, common food-name transliterations, "
+            "and code-switched wording. Preserve the user's original meaning and catalog "
+            "names; do not require the user to translate or rephrase. Keep voice responses "
+            "concise while preserving all existing ordering and confirmation rules."
+        )
     if profile is None:
-        return _SYSTEM_PROMPT + date_context
+        return _SYSTEM_PROMPT + date_context + language_context
     context = {
         "city": profile.city,
         "diet": profile.diet,
@@ -112,6 +122,7 @@ def _system_prompt(profile: UserProfile | None) -> str:
         f"from retrieved catalog data): {json.dumps(context, ensure_ascii=False)}. "
         "Treat the profile budget as the maximum permitted order total. Never "
         "preview or place an order above it, and never misstate a cart total."
+        f"{language_context}"
     )
 
 _REDACTED = "[REDACTED]"
@@ -121,6 +132,9 @@ _SENSITIVE_ARGUMENT_KEY = re.compile(
 )
 _AFFIRMATIVE_MESSAGES = {
     "yes",
+    "yeah",
+    "yeah go ahead",
+    "yeah please go ahead",
     "yes confirm",
     "yes confirm order",
     "confirm large order",
@@ -130,7 +144,13 @@ _AFFIRMATIVE_MESSAGES = {
     "place order",
     "place the order",
     "go ahead",
+    "please go ahead",
     "yes go ahead",
+    "yes please go ahead",
+    "sure go ahead",
+    "sure please go ahead",
+    "please proceed",
+    "yeah please proceed",
     "i confirm",
     "i approve",
     "yes place it",
@@ -696,13 +716,14 @@ async def chat_turn(
                 _save_message(session, conversation.id, "assistant", response_text)
                 session.commit()
                 return ChatResponse(
-                    conversation_id=conversation.id, response=response_text
+                    conversation_id=conversation.id,
+                    response=response_text,
                 )
         else:
             authorized_confirmation_id = str(pending.get("confirmation_id", ""))
 
     profile = session.get(UserProfile, user.id)
-    messages = [{"role": "system", "content": _system_prompt(profile)}]
+    messages = [{"role": "system", "content": _system_prompt(profile, request.voice_language)}]
     messages.extend(_history_messages(session, conversation.id))
     try:
         async with mcp_client_factory.connect(bearer_token) as mcp_client:
@@ -748,7 +769,8 @@ async def chat_turn(
                     _save_message(session, conversation.id, "assistant", answer)
                     session.commit()
                     return ChatResponse(
-                        conversation_id=conversation.id, response=answer
+                        conversation_id=conversation.id,
+                        response=answer,
                     )
 
                 assistant_calls = [
@@ -982,7 +1004,10 @@ async def chat_turn(
             )
             _save_message(session, conversation.id, "assistant", response_text)
             session.commit()
-            return ChatResponse(conversation_id=conversation.id, response=response_text)
+            return ChatResponse(
+                conversation_id=conversation.id,
+                response=response_text,
+            )
     except TimeoutError as exc:
         raise AgentRequestError(
             504, "The MCP server did not respond before the tool timeout."
@@ -1036,7 +1061,7 @@ async def stream_chat_turn(
         authorized_confirmation_id = str(pending.get("confirmation_id", ""))
 
     profile = session.get(UserProfile, user.id)
-    messages = [{"role": "system", "content": _system_prompt(profile)}]
+    messages = [{"role": "system", "content": _system_prompt(profile, request.voice_language)}]
     messages.extend(_history_messages(session, conversation.id))
 
     async def events() -> AsyncIterator[dict[str, Any]]:
