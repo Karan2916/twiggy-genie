@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,6 +11,9 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: uuid.UUID | None = None
     voice_language: str | None = Field(default=None, pattern="^en$")
+    weather_city: Literal[
+        "Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"
+    ] | None = None
 
 
 class ChatResponse(BaseModel):

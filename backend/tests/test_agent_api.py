@@ -23,6 +23,8 @@ from twiggy.models import (
     Restaurant,
     ToolExecution,
 )
+from twiggy.services import weather_recommendations
+from twiggy.services.weather_recommendations import CurrentWeather
 
 class ScriptedProvider:
     def __init__(self, responses: list[LLMResponse]) -> None:
@@ -73,6 +75,22 @@ def test_voice_agent_responds_in_english_to_code_switched_speech() -> None:
     assert "Always respond in clear, natural English" in prompt
     assert "Hinglish" in prompt
     assert "Preserve the user's original meaning" in prompt
+    assert "get_weather_recommendations" in prompt
+
+
+def test_weather_request_context_uses_selected_city_and_honors_explicit_city() -> None:
+    assert _apply_request_context(
+        "get_weather_recommendations",
+        {},
+        "What food would you recommend for the weather?",
+        "Mumbai",
+    ) == {"city": "Mumbai"}
+    assert _apply_request_context(
+        "get_weather_recommendations",
+        {},
+        "What food would you recommend for weather in Delhi?",
+        "Mumbai",
+    ) == {"city": "Delhi"}
 
 
 def test_azure_stream_parser_normal_text_and_tool_deltas() -> None:
@@ -455,10 +473,18 @@ def _configure_chat(
         client.app.dependency_overrides[get_settings] = lambda: settings
 
 
-def _chat(client, token: str, message: str, conversation_id: str | None = None):
+def _chat(
+    client,
+    token: str,
+    message: str,
+    conversation_id: str | None = None,
+    weather_city: str | None = None,
+):
     payload = {"message": message}
     if conversation_id is not None:
         payload["conversation_id"] = conversation_id
+    if weather_city is not None:
+        payload["weather_city"] = weather_city
     return client.post(
         "/api/chat",
         headers={"Authorization": f"Bearer {token}"},
@@ -512,6 +538,45 @@ def test_chat_search_and_menu_use_actual_mcp_tools(commerce_client) -> None:
         "search_restaurants",
         "get_menu",
     ]
+
+
+def test_chat_uses_live_weather_tool_for_weather_food_suggestions(
+    commerce_client, monkeypatch
+) -> None:
+    token = _token(commerce_client)
+
+    async def fake_weather(
+        _city: str, _latitude: float, _longitude: float
+    ) -> CurrentWeather:
+        return CurrentWeather(temperature_c=21, precipitation_mm=1, weather_code=61)
+
+    monkeypatch.setattr(weather_recommendations, "_weather_for_city", fake_weather)
+    provider = ScriptedProvider(
+        [
+            _tool_call("get_weather_recommendations", {}),
+            LLMResponse(
+                "It's rainy in Bengaluru, so try a hearty Idli Sambar from Green Leaf Kitchen.",
+                [],
+            ),
+        ]
+    )
+    _configure_chat(commerce_client, provider)
+
+    response = _chat(
+        commerce_client,
+        token,
+        "What would you recommend based on the weather right now?",
+        weather_city="Mumbai",
+    )
+
+    assert response.status_code == 200
+    assert "rainy" in response.json()["response"].casefold()
+    assert any(
+        tool["function"]["name"] == "get_weather_recommendations"
+        for tool in provider.calls[0][1]
+    )
+    assert "Rainy outside" in str(provider.calls[1][0])
+    assert '"city": "Mumbai"' in str(provider.calls[1][0])
 
 
 def test_multiturn_ordering_requires_separate_explicit_confirmation(
@@ -1228,6 +1293,7 @@ def test_mcp_tool_timeout_is_reported_and_recorded(commerce_client) -> None:
             names = [
                 "search_restaurants",
                 "get_menu",
+                "get_weather_recommendations",
                 "add_to_cart",
                 "remove_from_cart",
                 "view_cart",

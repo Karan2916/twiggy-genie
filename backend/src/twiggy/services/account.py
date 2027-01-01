@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from twiggy.models import AccessToken, User, UserProfile
 from twiggy.schemas.account import LoginRequest, SignupRequest
+from twiggy.services import catalog
 from twiggy.services.errors import CommerceError
 from twiggy.services.tokens import hash_bearer_token
 
@@ -42,15 +43,16 @@ def signup(session: Session, request: SignupRequest, ttl_seconds: int) -> str:
         email=str(request.email).casefold(),
         password_hash=hash_password(request.password),
     )
-    profile = UserProfile(
-        address=request.address,
-        city="Bengaluru",
-        diet=request.diet,
-        allergens=request.allergens,
-        default_budget=request.default_budget,
-    )
     try:
         with session.begin():
+            city = catalog.city_for_location(session, request.address) or "Bengaluru"
+            profile = UserProfile(
+                address=request.address,
+                city=city,
+                diet=request.diet,
+                allergens=request.allergens,
+                default_budget=request.default_budget,
+            )
             session.add(user)
             session.flush()
             profile.user_id = user.id

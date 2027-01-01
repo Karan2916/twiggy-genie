@@ -10,10 +10,13 @@ from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import select
 
 from twiggy.models import AccessToken, Dish, OrderConfirmation
+from twiggy.services import weather_recommendations
+from twiggy.services.weather_recommendations import CurrentWeather
 
 EXPECTED_TOOLS = {
     "search_restaurants",
     "get_menu",
+    "get_weather_recommendations",
     "add_to_cart",
     "remove_from_cart",
     "view_cart",
@@ -68,7 +71,7 @@ def _structured(result):
 
 
 def test_mcp_streamable_http_lists_exact_tools_and_invokes_authenticated_tool(
-    commerce_client,
+    commerce_client, monkeypatch
 ) -> None:
     token = _token(commerce_client)
 
@@ -99,6 +102,13 @@ def test_mcp_streamable_http_lists_exact_tools_and_invokes_authenticated_tool(
         "date_from",
         "date_to",
     }
+    weather_schema = next(
+        tool.input_schema
+        for tool in tools.tools
+        if tool.name == "get_weather_recommendations"
+    )
+    assert set(weather_schema["properties"]) == {"city"}
+    assert not weather_schema.get("required")
 
     cart_result = _mcp_call(commerce_client.app, token, "view_cart")
     assert cart_result.is_error is not True
@@ -116,6 +126,21 @@ def test_mcp_streamable_http_lists_exact_tools_and_invokes_authenticated_tool(
     )
     assert search.is_error is not True
     assert "R001" in {restaurant["id"] for restaurant in _structured(search)}
+
+    async def fake_weather(
+        _city: str, _latitude: float, _longitude: float
+    ) -> CurrentWeather:
+        return CurrentWeather(temperature_c=15, precipitation_mm=0, weather_code=0)
+
+    monkeypatch.setattr(weather_recommendations, "_weather_for_city", fake_weather)
+    weather = _mcp_call(
+        commerce_client.app, token, "get_weather_recommendations"
+    )
+    assert weather.is_error is not True
+    weather_data = _structured(weather)
+    assert weather_data["city"] == "Bengaluru"
+    assert weather_data["weather_available"] is True
+    assert weather_data["recommendations"]
 
 
 def test_mcp_requires_a_valid_unexpired_bearer_token(commerce_client) -> None:

@@ -19,10 +19,33 @@ from twiggy.schemas.commerce import (
     PlaceOrderRequest,
     RestaurantResponse,
 )
+from twiggy.schemas.weather import WeatherRecommendationsResponse
 from twiggy.services import carts, catalog, orders
 from twiggy.services.auth import get_current_user
+from twiggy.services.errors import CommerceError
+from twiggy.services.weather_recommendations import recommend_food_for_weather
 
 router = APIRouter(prefix="/api", tags=["commerce"])
+
+
+@router.get("/cities", response_model=list[str])
+def available_cities(session: Session = Depends(get_db)) -> list[str]:
+    return catalog.list_cities(session)
+
+
+@router.get(
+    "/recommendations/weather",
+    response_model=WeatherRecommendationsResponse,
+)
+async def weather_food_recommendations(
+    city: str | None = Query(default=None, min_length=1, max_length=100),
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> WeatherRecommendationsResponse:
+    profile = session.get(User, user.id)
+    if profile is None or profile.profile is None:
+        raise CommerceError(409, "The authenticated account has no food profile.")
+    return await recommend_food_for_weather(session, profile.profile, city=city)
 
 
 @router.get("/restaurants", response_model=list[RestaurantResponse])

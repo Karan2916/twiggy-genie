@@ -1,7 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getOrderHistory, sendChatStream } from './api'
+import { getAvailableCities, getOrderHistory, getWeatherRecommendations, sendChatStream } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe('available cities API', () => {
+  it('loads the public restaurant city list without requiring a session token', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify(['Bengaluru', 'Mumbai']),
+      { headers: { 'Content-Type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getAvailableCities()).resolves.toEqual(['Bengaluru', 'Mumbai'])
+    expect(fetchMock).toHaveBeenCalledWith('/api/cities', {
+      headers: { Accept: 'application/json' },
+    })
+  })
+})
 
 describe('order history API', () => {
   it('passes filters and bearer authentication to the owner-scoped endpoint', async () => {
@@ -24,6 +39,58 @@ describe('order history API', () => {
           Authorization: 'Bearer private-token',
         }),
       }),
+    )
+  })
+})
+
+describe('weather recommendations API', () => {
+  it('uses the profile city by default and sends bearer authentication', async () => {
+    const responseBody = {
+      city: 'Bengaluru',
+      meal_period: 'lunch',
+      weather_available: false,
+      temperature_c: null,
+      precipitation_mm: null,
+      weather_description: null,
+      summary: 'Weather is temporarily unavailable.',
+      recommendations: [],
+    }
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify(responseBody),
+      { headers: { 'Content-Type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getWeatherRecommendations('private-token')).resolves.toEqual(responseBody)
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/recommendations/weather',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer private-token' }),
+      }),
+    )
+  })
+
+  it('encodes a manually selected city', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({
+        city: 'New City',
+        meal_period: 'dinner',
+        weather_available: false,
+        temperature_c: null,
+        precipitation_mm: null,
+        weather_description: null,
+        summary: 'Fallback picks.',
+        recommendations: [],
+      }),
+      { headers: { 'Content-Type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await getWeatherRecommendations('private-token', 'New City')
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/recommendations/weather?city=New%20City',
+      expect.any(Object),
     )
   })
 })
@@ -76,11 +143,18 @@ describe('chat SSE client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await sendChatStream('private-token', 'hello', null, {
+      weatherCity: 'Mumbai',
       onTextDelta: (text) => chunks.push(text),
       onEvent: (eventName) => events.push(eventName),
     })
 
     expect(chunks.join('')).toBe('Hello world')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/chat/stream',
+      expect.objectContaining({
+        body: JSON.stringify({ message: 'hello', weather_city: 'Mumbai' }),
+      }),
+    )
     expect(events).toEqual(expect.arrayContaining([
       'tool_started',
       'tool_completed',

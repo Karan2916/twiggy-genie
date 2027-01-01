@@ -87,6 +87,7 @@ class ProfileResponse(BaseModel):
     name: str
     email: str
     address: str | None
+    city: str | None = None
     diet: Diet
     allergens: list[str]
     default_budget: int | None

@@ -36,6 +36,29 @@ def test_account_signup_duplicate_and_password_hashing(client) -> None:
         assert "correct horse battery" not in user.password_hash
 
 
+def test_signup_and_profile_location_keep_city_in_sync(commerce_client) -> None:
+    signup = commerce_client.post(
+        "/api/auth/signup",
+        json={**ACCOUNT, "email": "city-profile@example.com", "address": "Mumbai"},
+    )
+    assert signup.status_code == 201
+    headers = {"Authorization": f"Bearer {signup.json()['token']}"}
+
+    profile = commerce_client.get("/api/profile", headers=headers)
+    assert profile.status_code == 200
+    assert profile.json()["address"] == "Mumbai"
+    assert profile.json()["city"] == "Mumbai"
+
+    updated = commerce_client.patch(
+        "/api/profile",
+        headers=headers,
+        json={"address": "Delhi"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["address"] == "Delhi"
+    assert updated.json()["city"] == "Delhi"
+
+
 def test_account_login_success_and_failure(client) -> None:
     assert _signup(client).status_code == 201
     login = client.post(

@@ -10,6 +10,7 @@ export type AccountProfile = {
   name: string
   email: string
   address: string | null
+  city: string | null
   diet: 'veg' | 'jain' | 'nonveg'
   allergens: string[]
   default_budget: number | null
@@ -108,6 +109,29 @@ export type OrderHistory = {
   orders: OrderHistoryEntry[]
   limit: number
   has_more: boolean
+}
+
+export type WeatherFoodRecommendation = {
+  dish_id: string
+  dish_name: string
+  restaurant_id: string
+  restaurant_name: string
+  cuisine: string
+  price: number
+  rating: number
+  veg_type: string
+  reason: string
+}
+
+export type WeatherRecommendations = {
+  city: string
+  meal_period: 'breakfast' | 'lunch' | 'dinner' | 'late_night'
+  weather_available: boolean
+  temperature_c: number | null
+  precipitation_mm: number | null
+  weather_description: string | null
+  summary: string
+  recommendations: WeatherFoodRecommendation[]
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
@@ -210,6 +234,25 @@ export async function getAccountProfile(token: string): Promise<AccountProfile> 
   return request<AccountProfile>('/api/profile', token)
 }
 
+export async function getAvailableCities(): Promise<string[]> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/api/cities`, {
+      headers: { Accept: 'application/json' },
+    })
+  } catch {
+    throw new ApiError('Could not load available cities. Check your connection and try again.', 0)
+  }
+  if (!response.ok) {
+    throw new ApiError(`Could not load available cities (${response.status}).`, response.status)
+  }
+  const cities: unknown = await response.json()
+  if (!Array.isArray(cities) || !cities.every((city) => typeof city === 'string')) {
+    throw new ApiError('The backend returned an invalid city list.', 502)
+  }
+  return cities
+}
+
 export async function updateAccountProfile(
   token: string,
   patch: Partial<Pick<AccountProfile, 'address' | 'diet' | 'allergens' | 'default_budget'>>
@@ -256,6 +299,14 @@ export async function getOrderHistory(
   return request<OrderHistory>(`/api/orders${query}`, token)
 }
 
+export async function getWeatherRecommendations(token: string, city?: string) {
+  const query = city ? `?city=${encodeURIComponent(city)}` : ''
+  return request<WeatherRecommendations>(
+    `/api/recommendations/weather${query}`,
+    token,
+  )
+}
+
 export async function getConversationHistory(token: string, conversationId: string) {
   return request<ConversationHistory>(
     `/api/chat/${encodeURIComponent(conversationId)}/history`,
@@ -271,6 +322,7 @@ export async function sendChatStream(
     onTextDelta?: (text: string) => void
     onEvent?: (eventName: string, data: Record<string, unknown>) => void
     voiceLanguage?: 'en'
+    weatherCity?: string
   },
 ): Promise<ChatResponse> {
   let response: Response
@@ -286,6 +338,7 @@ export async function sendChatStream(
         message,
         ...(conversationId ? { conversation_id: conversationId } : {}),
         ...(callbacks?.voiceLanguage ? { voice_language: callbacks.voiceLanguage } : {}),
+        ...(callbacks?.weatherCity ? { weather_city: callbacks.weatherCity } : {}),
       }),
     })
   } catch {

@@ -101,6 +101,15 @@ def test_restaurant_filtering_and_detail(commerce_client) -> None:
     assert commerce_client.get("/api/restaurants/R999").status_code == 404
 
 
+def test_available_cities_are_derived_from_restaurant_rows(commerce_client) -> None:
+    response = commerce_client.get("/api/cities")
+
+    assert response.status_code == 200
+    with commerce_client.app.state.test_session_factory() as session:
+        expected = sorted(set(session.scalars(select(Restaurant.city))))
+    assert response.json() == expected
+
+
 def test_restaurant_diet_and_price_filters_match_same_dish(commerce_client) -> None:
     factory = commerce_client.app.state.test_session_factory
     with factory() as session:

@@ -47,6 +47,7 @@ Twiggy Genie includes additional capabilities beyond the mandatory competition r
 - **Order Preview Invalidation:** Cart modifications invalidate outstanding order previews to prevent stale confirmations from being used.
 - **Confirmation Security:** Order confirmations are short-lived, user-bound and single-use.
 - **Responsive Web Interface:** Chat-based ordering experience with cart, profile and order-history management.
+- **Weather- and Time-Aware Food Picks:** The welcome screen ranks open dishes for current city weather and IST meal period (breakfast, lunch, dinner, or late night) while honoring profile diet, allergens and budget. Users can choose another supported city, and that selection is also used for weather questions in chat. If weather data is unavailable, the app falls back to meal-aware picks based on preferences and ratings.
 - **Automated Evaluation Framework:** Separate deterministic, mocked and opt-in live evaluation paths.
 
 ## System Architecture
@@ -127,7 +128,7 @@ flowchart TD
 - Streamable HTTP transport.
 - Per-user bearer-token authentication.
 - Eight original competition-required tools.
-- Two additional commerce tools.
+- Three additional MCP tools.
 - Shared service integration with the REST API.
 - Tool registry validation.
 
@@ -179,6 +180,7 @@ Supported cities:
 - Pune
 
 The dataset includes restaurant details, cuisine information, availability, dish prices, dietary classifications, allergens, spice levels, ratings and preparation times.
+Signup and profile location selectors use the distinct city names of restaurants in the database; the selected city is also stored as the delivery address.
 
 Dataset validation checks record counts, restaurant references, dish counts and JSON/CSV parity.
 
@@ -188,6 +190,7 @@ The application supports:
 
 | Endpoint | Description |
 |---|---|
+| `GET /api/cities` | List cities with restaurants (public, used by location selectors) |
 | `POST /api/auth/signup` | Register a new account |
 | `POST /api/auth/login` | Authenticate an existing user |
 | `GET /api/profile` | Retrieve the authenticated user's profile |
@@ -240,7 +243,7 @@ Authentication uses:
 
 `Authorization: Bearer <token>`
 
-The MCP server exposes the eight original competition-required tools along with two additional commerce tools.
+The MCP server exposes the eight original competition-required tools along with three additional tools.
 
 ### Original Competition Tools
 
@@ -261,10 +264,11 @@ The MCP server exposes the eight original competition-required tools along with 
 |---|---|
 | `remove_from_cart` | Remove a dish or reduce its quantity in the authenticated user's cart |
 | `get_order_history` | Retrieve previous orders with status and date filters |
+| `get_weather_recommendations` | Get current weather and food suggestions for the user's city |
 
-The two additional tools extend the original commerce capabilities without replacing the original eight tool names.
+The additional tools extend the original capabilities without replacing the original eight tool names.
 
-The MCP server uses the same commerce services as the REST API instead of duplicating business logic. Its registry validates the expected ten-tool configuration.
+The MCP server uses the same commerce services as the REST API instead of duplicating business logic. Its registry validates the expected eleven-tool configuration.
 
 ## AI Ordering Workflow
 
@@ -552,7 +556,7 @@ Potential extensions not currently implemented include:
 - Group ordering through shareable links.
 - Learned food preferences from previous orders.
 - Live order-status updates pushed into the chat.
-- Context-aware food recommendations using time and weather.
+- Context-aware food recommendations using time of day and learned preferences.
 
 ## Project Documentation
 

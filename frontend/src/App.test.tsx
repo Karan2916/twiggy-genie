@@ -18,11 +18,14 @@ vi.mock('./services/api', async () => {
     createEvaluationSession: vi.fn(),
     getCart: vi.fn(),
     getAccountProfile: vi.fn(),
+    getAvailableCities: vi.fn(),
     updateAccountProfile: vi.fn(),
     getConversationHistory: vi.fn(),
     getOrderHistory: vi.fn(),
+    getWeatherRecommendations: vi.fn(),
     removeCartItem: vi.fn(),
     sendChatStream: vi.fn(),
+    signupAccount: vi.fn(),
     updateCartItem: vi.fn(),
   }
 })
@@ -30,11 +33,14 @@ vi.mock('./services/api', async () => {
 import {
   createEvaluationSession,
   getAccountProfile,
+  getAvailableCities,
   getCart,
   getConversationHistory,
   getOrderHistory,
+  getWeatherRecommendations,
   removeCartItem,
   sendChatStream,
+  signupAccount,
   updateCartItem,
   updateAccountProfile,
 } from './services/api'
@@ -42,11 +48,14 @@ import {
 const mockedCreateSession = vi.mocked(createEvaluationSession)
 const mockedGetCart = vi.mocked(getCart)
 const mockedGetAccountProfile = vi.mocked(getAccountProfile)
+const mockedGetAvailableCities = vi.mocked(getAvailableCities)
 const mockedUpdateAccountProfile = vi.mocked(updateAccountProfile)
 const mockedGetHistory = vi.mocked(getConversationHistory)
 const mockedGetOrderHistory = vi.mocked(getOrderHistory)
+const mockedGetWeatherRecommendations = vi.mocked(getWeatherRecommendations)
 const mockedRemoveItem = vi.mocked(removeCartItem)
 const mockedSendChat = vi.mocked(sendChatStream)
+const mockedSignup = vi.mocked(signupAccount)
 const mockedUpdateItem = vi.mocked(updateCartItem)
 
 const cart: Cart = {
@@ -133,17 +142,47 @@ function startWithSession() {
   )
   mockedGetCart.mockResolvedValue(cart)
   mockedGetOrderHistory.mockResolvedValue({ ...orderHistory, orders: [] })
+  mockedGetWeatherRecommendations.mockResolvedValue({
+    city: 'Bengaluru',
+    meal_period: 'lunch',
+    weather_available: true,
+    temperature_c: 24,
+    precipitation_mm: 0,
+    weather_description: 'Partly cloudy',
+    summary: 'A few popular picks for today’s weather.',
+    recommendations: [{
+      dish_id: 'D0001',
+      dish_name: 'Mysore Masala Dosa',
+      restaurant_id: 'R001',
+      restaurant_name: 'Green Leaf Kitchen',
+      cuisine: 'South Indian',
+      price: 180,
+      rating: 4.5,
+      veg_type: 'veg',
+      reason: "A popular local pick for today's conditions.",
+    }],
+  })
+  mockedSendChat.mockResolvedValue({
+    conversation_id: 'weather-conversation',
+    response: 'Weather picks are ready.',
+  })
+  mockedGetHistory.mockResolvedValue({
+    conversation_id: 'weather-conversation',
+    messages: [],
+  })
 }
 
 beforeEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
   mockedGetCart.mockResolvedValue(cart)
+  mockedGetAvailableCities.mockResolvedValue(['Bengaluru', 'Mumbai'])
   mockedGetAccountProfile.mockResolvedValue({
     id: 'user-1',
     name: 'Test Diner',
     email: 'diner@example.com',
     address: '1 Food Street',
+    city: 'Bengaluru',
     diet: 'veg',
     allergens: ['peanut'],
     default_budget: 500,
@@ -178,6 +217,32 @@ describe('Twiggy Genie frontend', () => {
     scrollSpy.mockRestore()
   })
 
+  it('shows weather picks and lets the diner choose another city', async () => {
+    const user = userEvent.setup()
+    startWithSession()
+    render(<App />)
+
+    expect(await screen.findByRole('region', { name: 'Weather-based food suggestions' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Lunch picks' })).toBeInTheDocument()
+    expect(screen.getByText('Mysore Masala Dosa')).toBeInTheDocument()
+    expect(mockedGetWeatherRecommendations).toHaveBeenCalledWith('test-token', undefined)
+
+    await user.selectOptions(screen.getByLabelText('Weather city'), 'Mumbai')
+    await waitFor(() => {
+      expect(mockedGetWeatherRecommendations).toHaveBeenLastCalledWith('test-token', 'Mumbai')
+    })
+    await user.type(screen.getByLabelText('Message Genie'), 'What food suits the weather?')
+    await user.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(mockedSendChat).toHaveBeenCalledWith(
+        'test-token',
+        'What food suits the weather?',
+        null,
+        expect.objectContaining({ weatherCity: 'Mumbai' }),
+      )
+    })
+  })
+
   it('creates an evaluation session and stores it without displaying the bearer token', async () => {
     const user = userEvent.setup()
     mockedCreateSession.mockResolvedValue('fresh-secret-token')
@@ -194,6 +259,37 @@ describe('Twiggy Genie frontend', () => {
     expect(await screen.findByText('Diner in Bengaluru')).toBeInTheDocument()
     expect(screen.queryByText('fresh-secret-token')).not.toBeInTheDocument()
     expect(sessionStorage.getItem('twiggy.session')).toContain('fresh-secret-token')
+  })
+
+  it('uses a database-backed delivery city when creating an account', async () => {
+    const user = userEvent.setup()
+    mockedSignup.mockResolvedValue('new-account-token')
+    mockedGetWeatherRecommendations.mockResolvedValue({
+      city: 'Mumbai',
+      meal_period: 'dinner',
+      weather_available: false,
+      temperature_c: null,
+      precipitation_mm: null,
+      weather_description: null,
+      summary: 'Weather recommendations are unavailable.',
+      recommendations: [],
+    })
+    render(<App />)
+
+    await user.click(screen.getByRole('tab', { name: 'Sign up' }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Delivery location')).toBeEnabled()
+    })
+    await user.type(screen.getByLabelText('Name'), 'Test Diner')
+    await user.type(screen.getByLabelText('Email'), 'new@example.com')
+    await user.type(screen.getByLabelText('Password'), 'secure-password')
+    await user.selectOptions(screen.getByLabelText('Delivery location'), 'Mumbai')
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+
+    await waitFor(() => expect(mockedSignup).toHaveBeenCalledWith(expect.objectContaining({
+      address: 'Mumbai',
+    })))
+    expect(sessionStorage.getItem('twiggy.session')).toContain('"city":"Mumbai"')
   })
 
   it('validates an existing bearer token before opening the app', async () => {
@@ -215,7 +311,8 @@ describe('Twiggy Genie frontend', () => {
       id: 'user-1',
       name: 'Test Diner',
       email: 'diner@example.com',
-      address: '2 New Street',
+      address: 'Mumbai',
+      city: 'Mumbai',
       diet: 'jain',
       allergens: ['dairy'],
       default_budget: 750,
@@ -226,9 +323,7 @@ describe('Twiggy Genie frontend', () => {
     expect(await screen.findByRole('dialog', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.getByText('diner@example.com')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Edit Profile' }))
-    const address = screen.getByLabelText('Address')
-    await user.clear(address)
-    await user.type(address, '2 New Street')
+    await user.selectOptions(screen.getByLabelText('Delivery location'), 'Mumbai')
     await user.selectOptions(screen.getByLabelText('Diet preference'), 'jain')
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -244,6 +339,7 @@ describe('Twiggy Genie frontend', () => {
       name: 'Test Diner',
       email: 'diner@example.com',
       address: 'Updated while streaming',
+      city: 'Mumbai',
       diet: 'jain',
       allergens: ['dairy'],
       default_budget: 650,
@@ -259,9 +355,7 @@ describe('Twiggy Genie frontend', () => {
     await user.click(screen.getByRole('button', { name: 'Profile' }))
     expect(await screen.findByRole('dialog', { name: 'Profile' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Edit Profile' }))
-    const address = screen.getByLabelText('Address')
-    await user.clear(address)
-    await user.type(address, 'Updated while streaming')
+    await user.selectOptions(screen.getByLabelText('Delivery location'), 'Mumbai')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('Profile updated successfully.')).toBeInTheDocument()
   })

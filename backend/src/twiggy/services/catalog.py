@@ -17,6 +17,22 @@ from twiggy.services.food_safety import (
 )
 
 
+def list_cities(session: Session) -> list[str]:
+    return list(
+        session.scalars(
+            select(Restaurant.city).distinct().order_by(Restaurant.city)
+        )
+    )
+
+
+def city_for_location(session: Session, location: str) -> str | None:
+    return session.scalar(
+        select(Restaurant.city)
+        .where(func.lower(Restaurant.city) == location.strip().casefold())
+        .limit(1)
+    )
+
+
 def _restaurant_response(
     restaurant: Restaurant, eta_minutes: int | None
 ) -> RestaurantResponse:

@@ -66,6 +66,9 @@ tool surface is exactly:
 6. `place_order` — atomically consume a valid confirmation and create an order.
 7. `track_order` — retrieve the authenticated user's order status.
 8. `cancel_order` — cancel an order only when its current state permits it.
+9. `remove_from_cart` — remove or reduce a dish in the authenticated user's cart.
+10. `get_order_history` — retrieve the authenticated user's previous orders.
+11. `get_weather_recommendations` — retrieve current weather and profile-safe food picks.
 
 Every request uses the existing bearer authentication. MCP host/origin
 allowlists protect the HTTP transport; production configuration must use exact
@@ -77,7 +80,7 @@ hosts and HTTPS origins.
 conversation-scoped ordering context. Conversations are always checked against
 the authenticated user. The provider is isolated behind an OpenAI-compatible
 interface and requires `LLM_API_KEY` and `LLM_MODEL`; its base URL is
-configurable. The model can request only the eight known MCP tools. The agent
+configurable. The model can request only the eleven known MCP tools. The agent
 validates tool names and arguments, forwards the caller's bearer token, limits
 iterations and timeouts, and records redacted tool telemetry.
 
@@ -94,6 +97,23 @@ cart operations, order preview, and tracking; it does not implement a second
 cart or order system. In production, Nginx serves the built frontend and proxies
 `/api/*` and `/mcp` to FastAPI. Caddy provides public HTTPS and certificate
 persistence. PostgreSQL data is stored in a named Docker volume.
+
+The welcome screen can request authenticated weather-aware food picks from
+`GET /api/recommendations/weather`. The backend uses the profile city unless a
+supported city is selected, fetches and briefly caches public Open-Meteo current
+conditions, and ranks open dishes that satisfy the user's diet, allergens, and
+budget. It also derives breakfast, lunch, dinner, or late-night from the current
+IST hour and ranks meal-time cues from dish names alongside weather cues. The
+MVP uses weather buckets with dish-name cues, spice level, and
+ratings rather than model-generated or health claims. When weather is
+unavailable, it reports that and returns meal-aware picks using profile
+preferences and ratings.
+The selected weather city is carried with chat requests and applied to weather
+tool calls unless the current message specifies another supported city.
+
+The public `GET /api/cities` endpoint lists distinct restaurant cities for
+signup and profile location selectors. The selected city is stored as both the
+delivery address and the user's profile city.
 
 The production Compose files are deployment templates, not evidence that a
 public deployment exists. They require a domain, a host with Docker Compose,

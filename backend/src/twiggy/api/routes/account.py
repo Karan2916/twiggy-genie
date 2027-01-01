@@ -14,6 +14,7 @@ from twiggy.schemas.account import (
     ProfileResponse,
     SignupRequest,
 )
+from twiggy.services import catalog
 from twiggy.services.account import login, signup
 from twiggy.services.auth import get_current_user
 
@@ -53,6 +54,7 @@ def get_profile(
             name=db_user.name,
             email=db_user.email,
             address=None,
+            city=None,
             diet="veg",
             allergens=[],
             default_budget=None,
@@ -62,6 +64,7 @@ def get_profile(
         name=db_user.name,
         email=db_user.email,
         address=profile.address,
+        city=profile.city,
         diet=profile.diet,
         allergens=profile.allergens,
         default_budget=profile.default_budget,
@@ -85,6 +88,8 @@ def patch_profile(
     )
     for field in request.model_fields_set:
         setattr(profile, field, getattr(request, field))
+    if "address" in request.model_fields_set and request.address is not None:
+        profile.city = catalog.city_for_location(session, request.address) or profile.city
     if preference_changed:
         cart_ids = list(
             session.scalars(select(Cart.id).where(Cart.user_id == db_user.id))
@@ -111,6 +116,7 @@ def patch_profile(
         name=db_user.name,
         email=db_user.email,
         address=profile.address,
+        city=profile.city,
         diet=profile.diet,
         allergens=profile.allergens,
         default_budget=profile.default_budget,

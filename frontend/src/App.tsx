@@ -23,10 +23,12 @@ import {
   ApiError,
   createEvaluationSession,
   getAccountProfile,
+  getAvailableCities,
   getCart,
   getConversationHistory,
   getConversationIds,
   getOrderHistory,
+  getWeatherRecommendations,
   removeCartItem,
   sendChatStream,
   updateCartItem,
@@ -42,6 +44,7 @@ import {
   type OrderHistoryEntry,
   type OrderPreview,
   type ToolTrace,
+  type WeatherRecommendations,
 } from './services/api'
 import VoiceControl from './components/VoiceControl'
 import { useVoiceAssistant } from './hooks/useVoiceAssistant'
@@ -263,11 +266,28 @@ function getPendingPreview(messages: VisibleMessage[]) {
   return preview
 }
 
-function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) => void; notice: string }) {
+function AuthScreen({
+  onSession,
+  notice,
+  availableCities,
+  citiesLoading,
+  citiesError,
+}: {
+  onSession: (session: UserSession) => void
+  notice: string
+  availableCities: string[]
+  citiesLoading: boolean
+  citiesError: string
+}) {
   const [mode, setMode] = useState<'signup' | 'login' | 'evaluation' | 'existing'>('evaluation')
   const [diet, setDiet] = useState<EvalProfile['diet']>('veg')
   const [allergens, setAllergens] = useState('')
-  const [city, setCity] = useState('Bengaluru')
+  const [city, setCity] = useState('')
+  const selectedCity = availableCities.includes(city)
+    ? city
+    : availableCities.includes('Bengaluru')
+      ? 'Bengaluru'
+      : availableCities[0] ?? ''
   const [budget, setBudget] = useState('500')
   const [token, setToken] = useState('')
   const [name, setName] = useState('')
@@ -291,6 +311,9 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
         return
       }
       if (mode === 'signup') {
+        if (!availableCities.includes(address)) {
+          throw new Error('Choose a delivery city where Twiggy has restaurants.')
+        }
         const bearerToken = await signupAccount({
           name: name.trim(),
           email: email.trim(),
@@ -300,7 +323,7 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
           allergens: allergens.split(',').map((item) => item.trim()).filter(Boolean),
           default_budget: Number(budget),
         })
-        const session = { token: bearerToken, profile: { diet, allergens: allergens.split(',').map((item) => item.trim()).filter(Boolean), city: 'Bengaluru', budget: Number(budget) } }
+        const session = { token: bearerToken, profile: { diet, allergens: allergens.split(',').map((item) => item.trim()).filter(Boolean), city: address, budget: Number(budget) } }
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
         onSession(session)
         return
@@ -312,13 +335,16 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
         onSession(session)
         return
       }
+      if (!availableCities.includes(selectedCity)) {
+        throw new Error('Choose a city where Twiggy has restaurants.')
+      }
       const profile: EvalProfile = {
         diet,
         allergens: allergens
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean),
-        city: city.trim(),
+        city: selectedCity,
         budget: Number(budget),
       }
       const bearerToken = await createEvaluationSession(profile)
@@ -392,7 +418,22 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
                 <label>Name<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
                 <label>Email<input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
                 <label>Password<input required type="password" minLength={8} maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-                <label>Address<input required maxLength={500} value={address} onChange={(event) => setAddress(event.target.value)} /></label>
+                <label>
+                  Delivery location
+                  <select
+                    required
+                    value={address}
+                    disabled={citiesLoading || !availableCities.length}
+                    onChange={(event) => setAddress(event.target.value)}
+                  >
+                    <option value="" disabled>
+                      {citiesLoading ? 'Loading cities…' : citiesError ? 'Cities unavailable' : 'Select a city'}
+                    </option>
+                    {availableCities.map((availableCity) => (
+                      <option key={availableCity} value={availableCity}>{availableCity}</option>
+                    ))}
+                  </select>
+                </label>
                 <div className="form-row">
                   <label>Food preference<select value={diet} onChange={(event) => setDiet(event.target.value as EvalProfile['diet'])}><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="nonveg">Non-vegetarian</option></select></label>
                   <label>Budget <span className="currency">₹</span><input required type="number" min="0" value={budget} onChange={(event) => setBudget(event.target.value)} /></label>
@@ -408,13 +449,19 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
               <>
                 <label>
                   Your city
-                  <input
+                  <select
                     required
-                    maxLength={100}
-                    value={city}
+                    value={selectedCity}
+                    disabled={citiesLoading || !availableCities.length}
                     onChange={(event) => setCity(event.target.value)}
-                    placeholder="Bengaluru"
-                  />
+                  >
+                    <option value="" disabled>
+                      {citiesLoading ? 'Loading cities…' : citiesError ? 'Cities unavailable' : 'Select a city'}
+                    </option>
+                    {availableCities.map((availableCity) => (
+                      <option key={availableCity} value={availableCity}>{availableCity}</option>
+                    ))}
+                  </select>
                 </label>
                 <div className="form-row">
                   <label>
@@ -462,7 +509,14 @@ function AuthScreen({ onSession, notice }: { onSession: (session: UserSession) =
               </label>
             )}
             {(error || notice) && <p className="form-error" role="alert">{error || notice}</p>}
-            <button className="button-primary auth-submit" type="submit" disabled={busy}>
+            {(mode === 'signup' || mode === 'evaluation') && citiesError && (
+              <p className="form-error" role="alert">{citiesError}</p>
+            )}
+            <button
+              className="button-primary auth-submit"
+              type="submit"
+              disabled={busy || ((mode === 'signup' || mode === 'evaluation') && (citiesLoading || !availableCities.length))}
+            >
               {busy ? <span className="spinner" /> : <Sparkles size={17} />}
               {busy
                 ? 'Please wait…'
@@ -894,6 +948,7 @@ function toolDisplayName(name: string) {
   const names: Record<string, string> = {
     search_restaurants: 'Searching restaurants',
     get_menu: 'Checking the menu',
+    get_weather_recommendations: 'Checking weather and food picks',
     add_to_cart: 'Updating your cart',
     remove_from_cart: 'Updating your cart',
     view_cart: 'Checking your cart',
@@ -965,7 +1020,131 @@ function MessageBubble({ message, onConfirm, onRefreshPreview, onTrack, onCancel
   )
 }
 
-function Welcome({ onPrompt }: { onPrompt: (prompt: string) => void }) {
+function WeatherPicks({
+  token,
+  defaultCity,
+  city,
+  availableCities,
+  onCityChange,
+  onPrompt,
+}: {
+  token: string
+  defaultCity?: string
+  city: string
+  availableCities: string[]
+  onCityChange: (city: string) => void
+  onPrompt: (prompt: string) => void
+}) {
+  const mealLabels: Record<WeatherRecommendations['meal_period'], string> = {
+    breakfast: 'Breakfast',
+    lunch: 'Lunch',
+    dinner: 'Dinner',
+    late_night: 'Late-night',
+  }
+  const [weather, setWeather] = useState<WeatherRecommendations | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void getWeatherRecommendations(token, city || undefined)
+      .then((result) => {
+        if (active) setWeather(result)
+      })
+      .catch((caught: unknown) => {
+        if (active) setError(caught instanceof Error ? caught.message : 'Could not load weather picks.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [token, city])
+
+  return (
+    <section className="weather-picks" aria-label="Weather-based food suggestions">
+      <div className="weather-picks-heading">
+        <div>
+          <span className="eyebrow">A LITTLE INSPIRATION</span>
+          <h2>
+            <Sparkles size={16} />
+            {weather ? `${mealLabels[weather.meal_period]} picks` : 'Weather picks'}
+          </h2>
+        </div>
+        <label className="weather-city">
+          <span className="sr-only">Weather city</span>
+          <select
+            value={city}
+            onChange={(event) => {
+              onCityChange(event.target.value)
+              setLoading(true)
+              setError('')
+            }}
+          >
+            <option value="">
+              {defaultCity ? `My profile city (${defaultCity})` : 'My profile city'}
+            </option>
+            {availableCities.map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {loading ? (
+        <p className="weather-status" role="status">Checking today’s weather…</p>
+      ) : error ? (
+        <p className="weather-status error" role="alert">{error}</p>
+      ) : weather ? (
+        <>
+          <p className="weather-summary">
+            {weather.weather_description && weather.temperature_c !== null
+              ? `${weather.weather_description}, ${Math.round(weather.temperature_c)}°C in ${weather.city}. `
+              : ''}
+            {weather.summary}
+          </p>
+          {weather.recommendations.length ? (
+            <div className="weather-picks-list">
+              {weather.recommendations.map((pick) => (
+                <button
+                  type="button"
+                  className="weather-pick"
+                  key={pick.dish_id}
+                  onClick={() => onPrompt(`Find ${pick.dish_name} from ${pick.restaurant_name}.`)}
+                >
+                  <span className="weather-pick-main">
+                    <strong>{pick.dish_name}</strong>
+                    <span>{pick.restaurant_name} · {pick.cuisine}</span>
+                  </span>
+                  <span className="weather-pick-price">₹{pick.price}</span>
+                  <span className="weather-pick-reason">{pick.reason}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="weather-status">No open dishes match your current preferences and budget.</p>
+          )}
+        </>
+      ) : null}
+    </section>
+  )
+}
+
+function Welcome({
+  onPrompt,
+  token,
+  defaultCity,
+  availableCities,
+  weatherCity,
+  onWeatherCityChange,
+}: {
+  onPrompt: (prompt: string) => void
+  token: string
+  defaultCity?: string
+  availableCities: string[]
+  weatherCity: string
+  onWeatherCityChange: (city: string) => void
+}) {
   return (
     <div className="welcome">
       <div className="welcome-orb"><span>✦</span></div>
@@ -980,6 +1159,14 @@ function Welcome({ onPrompt }: { onPrompt: (prompt: string) => void }) {
           </button>
         ))}
       </div>
+      <WeatherPicks
+        token={token}
+        defaultCity={defaultCity}
+        availableCities={availableCities}
+        city={weatherCity}
+        onCityChange={onWeatherCityChange}
+        onPrompt={onPrompt}
+      />
       <div className="welcome-note"><ShieldCheck size={14} /> Your dietary preferences are always respected</div>
     </div>
   )
@@ -989,6 +1176,7 @@ const PROFILE_ALLERGENS = ['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy
 
 function ProfileModal({
   profile,
+  availableCities,
   busy,
   message,
   error,
@@ -996,6 +1184,7 @@ function ProfileModal({
   onSave,
 }: {
   profile: AccountProfile
+  availableCities: string[]
   busy: boolean
   message: string
   error: string
@@ -1003,13 +1192,13 @@ function ProfileModal({
   onSave: (patch: Partial<Pick<AccountProfile, 'address' | 'diet' | 'allergens' | 'default_budget'>>) => void
 }) {
   const [editing, setEditing] = useState(false)
-  const [address, setAddress] = useState(profile.address ?? '')
+  const [address, setAddress] = useState(profile.city ?? '')
   const [diet, setDiet] = useState(profile.diet)
   const [allergens, setAllergens] = useState<string[]>(profile.allergens)
   const [budget, setBudget] = useState(String(profile.default_budget ?? 0))
 
   function startEdit() {
-    setAddress(profile.address ?? '')
+    setAddress(profile.city ?? '')
     setDiet(profile.diet)
     setAllergens(profile.allergens)
     setBudget(String(profile.default_budget ?? 0))
@@ -1032,7 +1221,7 @@ function ProfileModal({
             <dl className="profile-details">
               <div><dt>Name</dt><dd>{profile.name}</dd></div>
               <div><dt>Email</dt><dd>{profile.email}</dd></div>
-              <div><dt>Address</dt><dd>{profile.address || 'Not set'}</dd></div>
+              <div><dt>Delivery location</dt><dd>{profile.city || profile.address || 'Not set'}</dd></div>
               <div><dt>Diet</dt><dd>{profile.diet === 'veg' ? 'Vegetarian' : profile.diet === 'jain' ? 'Jain' : 'Non-vegetarian'}</dd></div>
               <div><dt>Allergens</dt><dd>{profile.allergens.join(', ') || 'None'}</dd></div>
               <div><dt>Default budget</dt><dd>{profile.default_budget == null ? 'Not set' : `₹${profile.default_budget}`}</dd></div>
@@ -1044,7 +1233,20 @@ function ProfileModal({
             event.preventDefault()
             onSave({ address: address.trim(), diet, allergens, default_budget: Number(budget) })
           }}>
-            <label>Address<input required maxLength={500} value={address} onChange={(event) => setAddress(event.target.value)} /></label>
+            <label>
+              Delivery location
+              <select
+                required
+                value={address}
+                disabled={!availableCities.length}
+                onChange={(event) => setAddress(event.target.value)}
+              >
+                <option value="" disabled>Select a city</option>
+                {availableCities.map((cityOption) => (
+                  <option key={cityOption} value={cityOption}>{cityOption}</option>
+                ))}
+              </select>
+            </label>
             <label>Diet preference<select value={diet} onChange={(event) => setDiet(event.target.value as AccountProfile['diet'])}>
               <option value="veg">Vegetarian</option>
               <option value="nonveg">Non-vegetarian</option>
@@ -1072,6 +1274,10 @@ function ProfileModal({
 
 function App() {
   const [session, setSession] = useState<UserSession | null>(() => readSession())
+  const [weatherCity, setWeatherCity] = useState('')
+  const [availableCities, setAvailableCities] = useState<string[]>([])
+  const [citiesLoading, setCitiesLoading] = useState(true)
+  const [citiesError, setCitiesError] = useState('')
   const [conversations, setConversations] = useState<string[]>(() => getConversationIds(CONVERSATIONS_KEY))
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [messages, setMessages] = useState<VisibleMessage[]>([])
@@ -1111,6 +1317,25 @@ function App() {
     [session, conversationId, sending],
   )
   const voice = useVoiceAssistant(submitVoiceMessage)
+
+  useEffect(() => {
+    let active = true
+    void getAvailableCities()
+      .then((cities) => {
+        if (active) setAvailableCities(cities)
+      })
+      .catch((caught: unknown) => {
+        if (active) {
+          setCitiesError(caught instanceof Error ? caught.message : 'Could not load available cities.')
+        }
+      })
+      .finally(() => {
+        if (active) setCitiesLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!session) return
@@ -1175,6 +1400,7 @@ function App() {
     sessionStorage.removeItem(SESSION_KEY)
     sessionStorage.removeItem(CONVERSATIONS_KEY)
     setSession(null)
+    setWeatherCity('')
     setConversationId(null)
     setMessages([])
     setConversations([])
@@ -1286,6 +1512,7 @@ function App() {
             }
           },
           ...(options?.voiceLanguage ? { voiceLanguage: options.voiceLanguage } : {}),
+          ...(weatherCity ? { weatherCity } : {}),
         },
       )
       setConversationId(result.conversation_id)
@@ -1352,7 +1579,20 @@ function App() {
     }
   }
 
-  if (!session) return <AuthScreen onSession={setSession} notice={error} />
+  if (!session) {
+    return (
+      <AuthScreen
+        availableCities={availableCities}
+        citiesLoading={citiesLoading}
+        citiesError={citiesError}
+        onSession={(nextSession) => {
+          setWeatherCity('')
+          setSession(nextSession)
+        }}
+        notice={error}
+      />
+    )
+  }
 
   return (
     <main className="app-shell min-h-screen bg-stone-50 text-slate-800">
@@ -1386,6 +1626,7 @@ function App() {
       {profileOpen && accountProfile && (
         <ProfileModal
           profile={accountProfile}
+          availableCities={availableCities}
           busy={profileBusy}
           message={profileMessage}
           error={profileError}
@@ -1403,6 +1644,7 @@ function App() {
                   ...current.profile,
                   diet: updated.diet,
                   allergens: updated.allergens,
+                  city: updated.city ?? current.profile.city,
                   budget: updated.default_budget ?? 0,
                 } : current.profile,
               } : current)
@@ -1440,7 +1682,14 @@ function App() {
               <div className="skeleton skeleton-message short" />
             </div>
           ) : messages.length === 0 ? (
-            <Welcome onPrompt={(prompt) => void submitMessage(prompt)} />
+            <Welcome
+              onPrompt={(prompt) => void submitMessage(prompt)}
+              token={session.token}
+              defaultCity={accountProfile?.city ?? session.profile?.city}
+              availableCities={availableCities}
+              weatherCity={weatherCity}
+              onWeatherCityChange={setWeatherCity}
+            />
           ) : (
             <div className="message-list">
               {messages.map((message) => (
